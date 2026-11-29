@@ -1,0 +1,1398 @@
+/* Raut — интерфейс чата. Весь UI на русском, без внешних зависимостей. */
+'use strict';
+
+/* ---------- Утилиты ---------- */
+
+const $ = (sel) => document.querySelector(sel);
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+}
+
+function el(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html.trim();
+  return t.content.firstElementChild;
+}
+
+const AV_COLORS = ['#4a7dff', '#23a55a', '#f0b232', '#eb459e', '#9b59b6', '#e67e22', '#1abc9c', '#f23f43'];
+
+function colorFor(id) { return AV_COLORS[Math.abs(Number(id) || 0) % AV_COLORS.length]; }
+
+function initials(name) {
+  const parts = String(name || '?').trim().split(/[\s_.-]+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return String(name || '?').slice(0, 2).toUpperCase();
+}
+
+function avatarHTML(user, size) {
+  const cls = 'avatar a' + size;
+  if (user && user.avatar_url) {
+    return `<img class="${cls}" src="${esc(user.avatar_url)}" alt="">`;
+  }
+  const bg = colorFor(user ? user.id : 0);
+  return `<div class="${cls}" style="background:${bg}">${esc(initials(user ? user.username : '?'))}</div>`;
+}
+
+function fmtTime(ms) {
+  const d = new Date(ms);
+  const now = new Date();
+  const hm = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diff = Math.round((today - day) / 86400000);
+  if (diff === 0) return 'сегодня в ' + hm;
+  if (diff === 1) return 'вчера в ' + hm;
+  return d.toLocaleDateString('ru-RU') + ', ' + hm;
+}
+
+function fmtDate(ms) {
+  return new Date(ms).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+function fmtDateTime(ms) {
+  return new Date(ms).toLocaleString('ru-RU', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+function hasPerm(bit) {
+  const p = S.detail ? S.detail.my_permissions : 0;
+  return (p & PERMS.ADMIN) !== 0 || (p & bit) !== 0;
+}
+
+function myMember() {
+  if (!S.detail || !S.me) return null;
+  return S.detail.members.find((m) => m.user.id === S.me.id) || null;
+}
+
+function memberById(uid) {
+  if (!S.detail) return null;
+  return S.detail.members.find((m) => m.user.id === uid) || null;
+}
+
+function memberPerms(member) {
+  if (!S.detail) return 0;
+  if (S.detail.guild.owner_id === member.user.id) return 511;
+  let p = 0;
+  for (const r of S.detail.roles) {
+    if (r.is_default || member.role_ids.includes(r.id)) p |= r.permissions;
+  }
+  return p;
+}
+
+function roleColorFor(uid) {
+  const m = memberById(uid);
+  if (m && S.detail) {
+    for (const rid of m.role_ids) {
+      const r = S.detail.roles.find((x) => x.id === rid);
+      if (r && r.color) return r.color;
+    }
+  }
+  return colorFor(uid);
+}
+
+function canModerate(uid) {
+  if (!S.detail || !S.me) return false;
+  if (uid === S.me.id) return false;
+  if (uid === S.detail.guild.owner_id) return false;
+  const m = memberById(uid);
+  if (!m) return false;
+  const iAmOwner = S.detail.guild.owner_id === S.me.id;
+  if (!iAmOwner && (memberPerms(m) & PERMS.ADMIN)) return false;
+  return true;
+}
+
+function cacheUser(u) { if (u && u.id) S.users.set(u.id, u); }
+
+function userById(uid) {
+  const m = memberById(uid);
+  if (m) return m.user;
+  return S.users.get(uid) || { id: uid, username: 'Неизвестный', avatar_url: '' };
+}
+
+/* ---------- Тосты и модальные окна ---------- */
+
+function toast(msg, type) {
+  const t = el(`<div class="toast ${type || ''}">${esc(msg)}</div>`);
+  $('#toast-root').appendChild(t);
+  setTimeout(() => t.remove(), 4200);
+}
+
+function closeModal() { $('#modal-root').innerHTML = ''; }
+
+function openModal(title, bodyHTML, opts = {}) {
+  closeModal();
+  const overlay = el(`
+    <div class="modal-overlay">
+      <div class="modal ${opts.wide ? 'wide' : ''}">
+        <div class="modal-head"><h3>${esc(title)}</h3><button class="modal-x" title="Закрыть">✕</button></div>
+        <div class="modal-body">${bodyHTML}</div>
+      </div>
+    </div>`);
+  $('#modal-root').appendChild(overlay);
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeModal(); });
+  overlay.querySelector('.modal-x').onclick = closeModal;
+  if (opts.onMount) opts.onMount(overlay);
+  const first = overlay.querySelector('input, textarea, button.btn');
+  if (first) setTimeout(() => first.focus(), 30);
+  return overlay;
+}
+
+function confirmModal(title, text, onYes, opts = {}) {
+  openModal(title, `
+    <p class="modal-text">${esc(text)}</p>
+    ${opts.extraHTML || ''}
+    <div class="modal-actions">
+      <button class="btn secondary" data-x="no">Отмена</button>
+      <button class="btn ${opts.danger === false ? '' : 'danger'}" data-x="yes">${esc(opts.yesLabel || 'Подтвердить')}</button>
+    </div>`, {
+    onMount(ov) {
+      ov.querySelector('[data-x=no]').onclick = closeModal;
+      ov.querySelector('[data-x=yes]').onclick = async () => {
+        try { await onYes(ov); } catch (e) { toast(e.message, 'error'); }
+      };
+    },
+  });
+}
+
+/* ---------- Авторизация ---------- */
+
+function renderAuth(mode) {
+  $('#main-view').classList.add('hidden');
+  const v = $('#auth-view');
+  v.classList.remove('hidden');
+  const reg = mode === 'register';
+  v.innerHTML = `
+    <div class="auth-card">
+      <div class="auth-logo"><div class="logo-mark">R</div><h1>Raut</h1></div>
+      <p class="auth-sub">Чат для своих. Работает без интернета — прямо на вашем компьютере.</p>
+      <div class="auth-tabs">
+        <button data-tab="login" class="${reg ? '' : 'active'}">Вход</button>
+        <button data-tab="register" class="${reg ? 'active' : ''}">Регистрация</button>
+      </div>
+      <form id="auth-form">
+        <div class="field">
+          <label>Ник</label>
+          <input type="text" id="a-user" autocomplete="username" maxlength="32" placeholder="например, Иван" required>
+          ${reg ? '<div class="hint">От 3 до 32 символов: буквы, цифры, знаки _ . -</div>' : ''}
+        </div>
+        <div class="field">
+          <label>Пароль</label>
+          <input type="password" id="a-pass" autocomplete="${reg ? 'new-password' : 'current-password'}" maxlength="128" placeholder="Минимум 8 символов" required>
+        </div>
+        ${reg ? `
+        <div class="field">
+          <label>Повторите пароль</label>
+          <input type="password" id="a-pass2" autocomplete="new-password" maxlength="128" required>
+        </div>
+        <label class="consent-row">
+          <input type="checkbox" id="a-consent">
+          <span>Я даю <a href="#" id="a-privacy">согласие на обработку персональных данных</a>
+          в соответствии с политикой (152-ФЗ). Мы храним минимум данных: ник, пароль в виде хеша и аватар.</span>
+        </label>` : ''}
+        <button class="btn block" type="submit">${reg ? 'Создать аккаунт' : 'Войти'}</button>
+      </form>
+    </div>`;
+  v.querySelectorAll('.auth-tabs button').forEach((b) => {
+    b.onclick = () => renderAuth(b.dataset.tab);
+  });
+  const priv = v.querySelector('#a-privacy');
+  if (priv) priv.onclick = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await fetch('/privacy.html');
+      const html = await res.text();
+      openModal('Политика обработки персональных данных', `<div class="privacy-doc">${html}</div>`, { wide: true });
+    } catch (err) { toast('Не удалось загрузить политику', 'error'); }
+  };
+  v.querySelector('#auth-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const username = $('#a-user').value.trim();
+    const password = $('#a-pass').value;
+    try {
+      if (reg) {
+        if (password !== $('#a-pass2').value) throw new ApiError('Пароли не совпадают');
+        if (!$('#a-consent').checked) throw new ApiError('Нужно согласие на обработку персональных данных');
+        const data = await api('POST', '/api/auth/register', { username, password, consent: true });
+        localStorage.setItem('raut_token', data.token);
+        S.token = data.token;
+        toast('Добро пожаловать в Raut, ' + data.user.username + '!', 'ok');
+      } else {
+        const data = await api('POST', '/api/auth/login', { username, password });
+        localStorage.setItem('raut_token', data.token);
+        S.token = data.token;
+      }
+      await boot();
+    } catch (err) { toast(err.message, 'error'); }
+  };
+}
+
+/* ---------- Запуск ---------- */
+
+async function boot() {
+  parseInviteHash();
+  if (!S.token) { renderAuth('login'); return; }
+  try {
+    S.me = await api('GET', '/api/me');
+  } catch (e) {
+    if (e.status === 401) { renderAuth('login'); return; }
+    renderAuth('login');
+    toast(e.message, 'error');
+    return;
+  }
+  $('#auth-view').classList.add('hidden');
+  $('#main-view').classList.remove('hidden');
+  renderRail();
+  renderSidebar();
+  renderEmptyChat();
+  renderUserPanel();
+  wsConnect();
+}
+
+function parseInviteHash() {
+  const m = location.hash.match(/invite=([A-Za-z0-9]+)/);
+  if (m) {
+    S.pendingInvite = m[1];
+    history.replaceState(null, '', location.pathname);
+  }
+}
+
+/* ---------- Рендер: панель серверов ---------- */
+
+function renderRail() {
+  const rail = $('#guild-rail');
+  let html = '';
+  for (const g of S.guilds) {
+    html += `<button class="guild-btn ${g.id === S.guildId ? 'active' : ''}" data-guild="${g.id}" title="${esc(g.name)}">
+      ${esc(initials(g.name))}${S.unreadGuilds.has(g.id) ? '<span class="dot"></span>' : ''}
+    </button>`;
+  }
+  html += '<div class="rail-sep"></div>';
+  html += '<button class="guild-btn action" data-action="new-guild" title="Создать сервер">+</button>';
+  html += '<button class="guild-btn action" data-action="join-guild" title="Присоединиться по приглашению" style="font-size:19px">➜</button>';
+  rail.innerHTML = html;
+}
+
+/* ---------- Рендер: сайдбар ---------- */
+
+function renderSidebar() {
+  const header = $('#guild-header');
+  const list = $('#channel-list');
+  if (!S.detail) {
+    header.innerHTML = '<span class="g-name" style="color:var(--muted)">Raut</span>';
+    list.innerHTML = '';
+    return;
+  }
+  const g = S.detail.guild;
+  const canManage = hasPerm(PERMS.MANAGE_CHANNELS);
+  const canSettings = S.detail.guild.owner_id === S.me.id || hasPerm(PERMS.ADMIN) ||
+    hasPerm(PERMS.MANAGE_ROLES) || hasPerm(PERMS.MANAGE_CHANNELS) || hasPerm(PERMS.BAN);
+  header.innerHTML = `
+    <span class="g-name" title="${esc(g.name)}">${esc(g.name)}</span>
+    <button class="icon-btn" data-action="invite" title="Пригласить на сервер">🔗</button>
+    ${canSettings ? '<button class="icon-btn" data-action="settings" title="Настройки сервера">⚙️</button>' : ''}`;
+  let html = `<div class="ch-section"><span>Текстовые каналы</span>
+    ${canManage ? '<button data-action="new-channel" title="Создать канал">+</button>' : ''}</div>`;
+  for (const c of S.detail.channels) {
+    html += `
+      <div class="channel ${c.id === S.channelId ? 'active' : ''}" data-channel="${c.id}">
+        <span class="hash">#</span>
+        <span class="ch-name">${esc(c.name)}</span>
+        ${S.unreadChannels.has(c.id) ? '<span class="unread-dot"></span>' : ''}
+        ${canManage ? `<button class="ch-edit" data-edit-channel="${c.id}" title="Переименовать канал">✏️</button>` : ''}
+      </div>`;
+  }
+  list.innerHTML = html;
+}
+
+function renderUserPanel() {
+  const p = $('#user-panel');
+  if (!S.me) { p.innerHTML = ''; return; }
+  p.innerHTML = `
+    ${avatarHTML(S.me, 32)}
+    <div class="u-info" data-action="profile" title="Открыть профиль">
+      <div class="u-name">${esc(S.me.username)}</div>
+      <div class="u-status">в сети</div>
+    </div>
+    <button class="icon-btn" data-action="profile" title="Профиль и настройки">⚙️</button>
+    <button class="icon-btn" data-action="logout" title="Выйти">⏻</button>`;
+}
+
+/* ---------- Рендер: чат ---------- */
+
+function activeChannel() {
+  if (!S.detail) return null;
+  return S.detail.channels.find((c) => c.id === S.channelId) || null;
+}
+
+function renderChatHeader() {
+  const h = $('#chat-header');
+  const c = activeChannel();
+  if (!c) { h.innerHTML = ''; return; }
+  const canManage = hasPerm(PERMS.MANAGE_CHANNELS);
+  h.innerHTML = `<span class="hash">#</span><span>${esc(c.name)}</span>
+    ${canManage ? `<button class="icon-btn" data-action="rename-channel" title="Переименовать канал" style="margin-left:auto">✏️</button>
+    <button class="icon-btn" data-action="delete-channel" title="Удалить канал">🗑</button>` : ''}`;
+}
+
+function renderEmptyChat() {
+  $('#chat-header').innerHTML = '';
+  $('#composer-wrap').innerHTML = '';
+  $('#typing').textContent = '';
+  $('#members').innerHTML = '';
+  const box = $('#messages');
+  if (S.guilds.length === 0) {
+    box.innerHTML = `
+      <div class="empty-state">
+        <div class="big">👋</div>
+        <h2>Добро пожаловать в Raut!</h2>
+        <p>Создайте свой сервер или присоединитесь по приглашению.<br>
+        Всё работает локально: данные не покидают ваш компьютер.</p>
+        <div style="display:flex;gap:10px">
+          <button class="btn" data-action="new-guild">Создать сервер</button>
+          <button class="btn secondary" data-action="join-guild">Ввести приглашение</button>
+        </div>
+      </div>`;
+  } else {
+    box.innerHTML = `<div class="empty-state"><div class="big">💬</div><h2>Выберите канал</h2><p>Слева — список каналов вашего сервера.</p></div>`;
+  }
+}
+
+function messageHTML(m) {
+  if (m.kind === 'system') {
+    return `<div class="msg-system" data-id="${m.id}">${esc(m.author.username)} ${esc(m.content)} <span class="sys-time">· ${fmtTime(m.created_at)}</span></div>`;
+  }
+  const canDel = (S.me && m.author.id === S.me.id) || hasPerm(PERMS.MANAGE_MESSAGES);
+  const color = roleColorFor(m.author.id);
+  return `
+    <div class="msg" data-id="${m.id}">
+      ${avatarHTML(m.author, 40)}
+      <div class="msg-body">
+        <div class="msg-head">
+          <span class="msg-author" style="color:${esc(color)}" data-user="${m.author.id}">${esc(m.author.username)}</span>
+          <span class="msg-time">${fmtTime(m.created_at)}</span>
+        </div>
+        <div class="msg-text">${esc(m.content)}</div>
+      </div>
+      ${canDel ? '<button class="msg-del" title="Удалить сообщение">🗑</button>' : ''}
+    </div>`;
+}
+
+function renderMessages() {
+  const box = $('#messages');
+  if (!activeChannel()) { renderEmptyChat(); return; }
+  const prevTop = box.scrollTop;
+  let html = '';
+  if (S.hasMore) html += '<button class="load-more" data-action="load-more">Загрузить более ранние сообщения</button>';
+  let lastDay = '';
+  for (const m of S.messages) {
+    const day = new Date(m.created_at).toDateString();
+    if (day !== lastDay) {
+      html += `<div class="date-sep"><span>${fmtDate(m.created_at)}</span></div>`;
+      lastDay = day;
+    }
+    html += messageHTML(m);
+  }
+  if (S.messages.length === 0) {
+    html += `<div class="empty-state"><div class="big">✨</div><h2>Начало канала #${esc(activeChannel().name)}</h2><p>Напишите первое сообщение!</p></div>`;
+  }
+  box.innerHTML = html;
+  box.scrollTop = prevTop;
+}
+
+function scrollToBottom() {
+  const box = $('#messages');
+  box.scrollTop = box.scrollHeight;
+}
+
+function nearBottom() {
+  const box = $('#messages');
+  return box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+}
+
+function appendMessage(m) {
+  if (S.messages.some((x) => x.id === m.id)) return;
+  const stick = nearBottom();
+  S.messages.push(m);
+  if (S.messages.length > 400) S.messages = S.messages.slice(-400);
+  renderMessages();
+  if (stick) scrollToBottom();
+}
+
+function renderComposer() {
+  const wrap = $('#composer-wrap');
+  const c = activeChannel();
+  if (!c) { wrap.innerHTML = ''; return; }
+  const me = myMember();
+  if (me && me.muted_until > Date.now()) {
+    wrap.innerHTML = `<div class="mute-note">🔇 Вы в муте до ${fmtDateTime(me.muted_until)}. Отправка сообщений недоступна.</div>`;
+    return;
+  }
+  if (!hasPerm(PERMS.SEND)) {
+    wrap.innerHTML = '<div class="mute-note">У вашей роли нет права отправлять сообщения в этом канале.</div>';
+    return;
+  }
+  const existing = wrap.querySelector('#composer');
+  if (existing) {
+    existing.placeholder = `Написать в #${esc(c.name)}… (Enter — отправить, Shift+Enter — новая строка)`;
+    return;
+  }
+  wrap.innerHTML = `<textarea id="composer" rows="1" maxlength="2000" placeholder="Написать в #${esc(c.name)}… (Enter — отправить, Shift+Enter — новая строка)"></textarea>`;
+  const ta = $('#composer');
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+  ta.addEventListener('input', () => {
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(160, ta.scrollHeight) + 'px';
+    const now = Date.now();
+    if (now - S.lastTypingSent > 2500) {
+      S.lastTypingSent = now;
+      wsSend({ type: 'typing', data: { channel_id: S.channelId } });
+    }
+  });
+}
+
+function renderTyping() {
+  const box = $('#typing');
+  const map = S.typing.get(S.channelId);
+  if (!map || map.size === 0) { box.textContent = ''; return; }
+  const names = [...map.keys()].filter((id) => !S.me || id !== S.me.id).map((id) => userById(id).username);
+  if (names.length === 0) { box.textContent = ''; return; }
+  if (names.length === 1) box.textContent = names[0] + ' печатает…';
+  else if (names.length === 2) box.textContent = names.join(' и ') + ' печатают…';
+  else box.textContent = 'Несколько человек печатают…';
+}
+
+/* ---------- Рендер: участники ---------- */
+
+function renderMembers() {
+  const box = $('#members');
+  if (!S.detail) { box.innerHTML = ''; return; }
+  const online = [], offline = [];
+  for (const m of S.detail.members) (m.online ? online : offline).push(m);
+  const row = (m) => {
+    const owner = m.user.id === S.detail.guild.owner_id;
+    const muted = m.muted_until > Date.now();
+    return `
+      <div class="member ${m.online ? '' : 'offline'}" data-user="${m.user.id}">
+        <div class="av-wrap">${avatarHTML(m.user, 32)}${m.online ? '<span class="online-dot"></span>' : ''}</div>
+        <span class="m-name" style="color:${esc(roleColorFor(m.user.id))}">${esc(m.user.username)}</span>
+        ${muted ? '<span class="m-badge" title="В муте">🔇</span>' : ''}
+        ${owner ? '<span class="m-badge" title="Владелец сервера">👑</span>' : ''}
+      </div>`;
+  };
+  let html = `<div class="m-section">В сети — ${online.length}</div>` + online.map(row).join('');
+  if (offline.length) html += `<div class="m-section">Не в сети — ${offline.length}</div>` + offline.map(row).join('');
+  box.innerHTML = html;
+}
+
+function renderAll() {
+  renderRail();
+  renderSidebar();
+  renderChatHeader();
+  renderMessages();
+  renderComposer();
+  renderMembers();
+  renderUserPanel();
+  renderTyping();
+}
+
+/* ---------- Действия ---------- */
+
+async function selectGuild(id) {
+  if (S.guildId === id && S.detail) return;
+  S.guildId = id;
+  S.channelId = null;
+  S.messages = [];
+  S.unreadGuilds.delete(id);
+  S.detail = null;
+  renderRail();
+  await loadGuild();
+}
+
+async function loadGuild() {
+  if (!S.guildId) { renderEmptyChat(); return; }
+  try {
+    const d = await api('GET', '/api/guilds/' + S.guildId);
+    S.detail = d;
+    for (const m of d.members) cacheUser(m.user);
+    if (!d.channels.some((c) => c.id === S.channelId)) {
+      S.channelId = d.channels.length ? d.channels[0].id : null;
+    }
+    await loadMessages();
+    renderAll();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function selectChannel(id) {
+  if (S.channelId === id) return;
+  S.channelId = id;
+  S.unreadChannels.delete(id);
+  await loadMessages();
+  renderSidebar();
+  renderChatHeader();
+  renderMessages();
+  renderComposer();
+  renderTyping();
+  scrollToBottom();
+  const ta = $('#composer');
+  if (ta) ta.focus();
+}
+
+async function loadMessages() {
+  if (!S.channelId) { S.messages = []; return; }
+  try {
+    const msgs = await api('GET', `/api/channels/${S.channelId}/messages?limit=50`);
+    S.messages = msgs;
+    S.hasMore = msgs.length === 50;
+    for (const m of msgs) cacheUser(m.author);
+    S.unreadChannels.delete(S.channelId);
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function loadOlder() {
+  if (!S.channelId || S.messages.length === 0) return;
+  const box = $('#messages');
+  const oldHeight = box.scrollHeight;
+  try {
+    const msgs = await api('GET', `/api/channels/${S.channelId}/messages?limit=50&before=${S.messages[0].id}`);
+    S.hasMore = msgs.length === 50;
+    S.messages = msgs.concat(S.messages);
+    for (const m of msgs) cacheUser(m.author);
+    renderMessages();
+    box.scrollTop = box.scrollHeight - oldHeight;
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function sendMessage() {
+  const ta = $('#composer');
+  if (!ta) return;
+  const content = ta.value.trim();
+  if (!content) return;
+  ta.value = '';
+  ta.style.height = 'auto';
+  try {
+    const m = await api('POST', `/api/channels/${S.channelId}/messages`, { content });
+    appendMessage(m);
+    scrollToBottom();
+  } catch (e) {
+    toast(e.message, 'error');
+    ta.value = content;
+  }
+}
+
+function removeMessageLocal(id) {
+  const i = S.messages.findIndex((m) => m.id === id);
+  if (i >= 0) {
+    S.messages.splice(i, 1);
+    renderMessages();
+  }
+}
+
+async function doLogout() {
+  try { await api('POST', '/api/auth/logout'); } catch (e) { /* не важно */ }
+  logoutLocal();
+}
+
+/* ---------- Модальные окна: серверы и каналы ---------- */
+
+function newGuildModal() {
+  openModal('Создать сервер', `
+    <p class="modal-text">Сервер — это пространство для общения: каналы, участники и роли.</p>
+    <div class="field" style="margin-top:12px"><label>Название сервера</label>
+      <input type="text" id="g-name" maxlength="64" placeholder="Например, Друзья" required></div>
+    <div class="modal-actions">
+      <button class="btn secondary" data-x="cancel">Отмена</button>
+      <button class="btn" data-x="ok">Создать</button>
+    </div>`, {
+    onMount(ov) {
+      ov.querySelector('[data-x=cancel]').onclick = closeModal;
+      const submit = async () => {
+        const name = ov.querySelector('#g-name').value.trim();
+        if (!name) { toast('Введите название сервера', 'error'); return; }
+        try {
+          const g = await api('POST', '/api/guilds', { name });
+          closeModal();
+          if (!S.guilds.some((x) => x.id === g.id)) S.guilds.push(g);
+          await selectGuild(g.id);
+          toast('Сервер «' + g.name + '» создан', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      };
+      ov.querySelector('[data-x=ok]').onclick = submit;
+      ov.querySelector('#g-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    },
+  });
+}
+
+function joinModal(prefill) {
+  openModal('Присоединиться к серверу', `
+    <p class="modal-text">Вставьте код приглашения или ссылку целиком.</p>
+    <div class="field" style="margin-top:12px"><label>Код или ссылка приглашения</label>
+      <input type="text" id="j-code" placeholder="Например, Ab3dEf7K или http://…/#invite=Ab3dEf7K" value="${esc(prefill || '')}"></div>
+    <div id="j-preview"></div>
+    <div class="modal-actions">
+      <button class="btn secondary" data-x="cancel">Отмена</button>
+      <button class="btn" data-x="ok">Присоединиться</button>
+    </div>`, {
+    onMount(ov) {
+      ov.querySelector('[data-x=cancel]').onclick = closeModal;
+      const parseCode = (v) => {
+        const m = v.match(/invite=([A-Za-z0-9]+)/);
+        if (m) return m[1];
+        return v.trim().replace(/^#/, '');
+      };
+      const input = ov.querySelector('#j-code');
+      const preview = ov.querySelector('#j-preview');
+      let infoTimer = null;
+      const showPreview = async () => {
+        const code = parseCode(input.value);
+        if (!code) { preview.innerHTML = ''; return; }
+        try {
+          const info = await api('GET', '/api/invites/' + encodeURIComponent(code));
+          preview.innerHTML = `<p class="modal-text">Сервер: <b style="color:var(--text)">${esc(info.guild_name)}</b> · участников: ${info.member_count}</p>`;
+        } catch (e) { preview.innerHTML = ''; }
+      };
+      input.addEventListener('input', () => { clearTimeout(infoTimer); infoTimer = setTimeout(showPreview, 350); });
+      if (prefill) showPreview();
+      ov.querySelector('[data-x=ok]').onclick = async () => {
+        const code = parseCode(input.value);
+        if (!code) { toast('Введите код приглашения', 'error'); return; }
+        try {
+          const g = await api('POST', '/api/invites/' + encodeURIComponent(code) + '/join');
+          closeModal();
+          if (!S.guilds.some((x) => x.id === g.id)) S.guilds.push(g);
+          await selectGuild(g.id);
+          toast('Вы на сервере «' + g.name + '»', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    },
+  });
+}
+
+async function inviteModal() {
+  if (!S.detail) return;
+  try {
+    const inv = await api('POST', `/api/guilds/${S.guildId}/invites`);
+    const link = location.origin + inv.path;
+    openModal('Пригласить на сервер', `
+      <p class="modal-text">Отправьте другу ссылку — он сможет войти на сервер «${esc(inv.guild_name)}» после регистрации.
+      Ссылка работает, пока ваш компьютер с запущенным Raut доступен в сети.</p>
+      <div class="invite-link"><code id="inv-link">${esc(link)}</code>
+        <button class="btn small" data-x="copy">Скопировать</button></div>
+      <p class="modal-text" style="font-size:13px">Код приглашения: <b style="color:var(--text)">${esc(inv.code)}</b></p>
+      <div class="modal-actions"><button class="btn secondary" data-x="close">Закрыть</button></div>`, {
+      onMount(ov) {
+        ov.querySelector('[data-x=close]').onclick = closeModal;
+        ov.querySelector('[data-x=copy]').onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(link);
+            toast('Ссылка скопирована', 'ok');
+          } catch (e) {
+            const range = document.createRange();
+            range.selectNodeContents(ov.querySelector('#inv-link'));
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            toast('Выделите и скопируйте ссылку вручную (Ctrl+C)');
+          }
+        };
+      },
+    });
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+function channelModal(existing) {
+  const isEdit = !!existing;
+  openModal(isEdit ? 'Переименовать канал' : 'Создать канал', `
+    <div class="field"><label>Название канала</label>
+      <input type="text" id="c-name" maxlength="64" placeholder="например, флудилка" value="${esc(existing ? existing.name : '')}">
+      <div class="hint">Пробелы заменяются дефисами, буквы — строчными.</div></div>
+    <div class="modal-actions">
+      ${isEdit ? '<button class="btn danger" data-x="del" style="margin-right:auto">Удалить канал</button>' : ''}
+      <button class="btn secondary" data-x="cancel">Отмена</button>
+      <button class="btn" data-x="ok">${isEdit ? 'Сохранить' : 'Создать'}</button>
+    </div>`, {
+    onMount(ov) {
+      ov.querySelector('[data-x=cancel]').onclick = closeModal;
+      const submit = async () => {
+        const name = ov.querySelector('#c-name').value.trim();
+        if (!name) { toast('Введите название канала', 'error'); return; }
+        try {
+          if (isEdit) {
+            await api('PATCH', '/api/channels/' + existing.id, { name });
+            toast('Канал переименован', 'ok');
+          } else {
+            const c = await api('POST', `/api/guilds/${S.guildId}/channels`, { name });
+            if (S.detail) S.detail.channels.push(c);
+            await selectChannel(c.id);
+            toast('Канал #' + c.name + ' создан', 'ok');
+          }
+          closeModal();
+          renderSidebar();
+          renderChatHeader();
+        } catch (e) { toast(e.message, 'error'); }
+      };
+      ov.querySelector('[data-x=ok]').onclick = submit;
+      ov.querySelector('#c-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+      const del = ov.querySelector('[data-x=del]');
+      if (del) del.onclick = () => {
+        confirmModal('Удалить канал?', `Канал #${existing.name} и все его сообщения будут удалены безвозвратно.`, async () => {
+          await api('DELETE', '/api/channels/' + existing.id);
+          closeModal();
+          toast('Канал удалён', 'ok');
+        }, { yesLabel: 'Удалить' });
+      };
+    },
+  });
+}
+
+/* ---------- Настройки сервера ---------- */
+
+function settingsModal(tab) {
+  tab = tab || 'overview';
+  const g = S.detail.guild;
+  const iAmOwner = g.owner_id === S.me.id;
+  const body = `
+    <div class="tabs">
+      <button data-tab="overview" class="${tab === 'overview' ? 'active' : ''}">Обзор</button>
+      ${hasPerm(PERMS.MANAGE_ROLES) ? `<button data-tab="roles" class="${tab === 'roles' ? 'active' : ''}">Роли</button>` : ''}
+      ${hasPerm(PERMS.BAN) ? `<button data-tab="bans" class="${tab === 'bans' ? 'active' : ''}">Баны</button>` : ''}
+    </div>
+    <div id="settings-body"></div>`;
+  openModal('Настройки — ' + g.name, body, {
+    wide: true,
+    onMount(ov) {
+      ov.querySelectorAll('.tabs button').forEach((b) => { b.onclick = () => settingsModal(b.dataset.tab); });
+      const box = ov.querySelector('#settings-body');
+      if (tab === 'overview') renderSettingsOverview(box, iAmOwner);
+      else if (tab === 'roles') renderSettingsRoles(box);
+      else if (tab === 'bans') renderSettingsBans(box);
+    },
+  });
+}
+
+function renderSettingsOverview(box, iAmOwner) {
+  const g = S.detail.guild;
+  const canRename = iAmOwner || hasPerm(PERMS.ADMIN);
+  box.innerHTML = `
+    ${canRename ? `<div class="field"><label>Название сервера</label>
+      <div style="display:flex;gap:8px">
+        <input type="text" id="s-gname" maxlength="64" value="${esc(g.name)}" style="flex:1">
+        <button class="btn" data-x="rename">Сохранить</button>
+      </div></div>` : ''}
+    <p class="modal-text">Создан ${fmtDate(g.created_at)} · участников: ${S.detail.members.length}</p>
+    <div class="section-title">${iAmOwner ? 'Опасная зона' : 'Членство'}</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      ${iAmOwner
+        ? '<button class="btn danger" data-x="delete">Удалить сервер</button>'
+        : '<button class="btn danger" data-x="leave">Покинуть сервер</button>'}
+    </div>`;
+  const renameBtn = box.querySelector('[data-x=rename]');
+  if (renameBtn) renameBtn.onclick = async () => {
+    try {
+      await api('PATCH', '/api/guilds/' + g.id, { name: box.querySelector('#s-gname').value.trim() });
+      toast('Название сохранено', 'ok');
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  const del = box.querySelector('[data-x=delete]');
+  if (del) del.onclick = () => {
+    confirmModal('Удалить сервер?', `Сервер «${g.name}», все каналы и сообщения будут удалены безвозвратно.`, async () => {
+      await api('DELETE', '/api/guilds/' + g.id);
+      closeModal();
+      toast('Сервер удалён', 'ok');
+    }, { yesLabel: 'Удалить навсегда' });
+  };
+  const leave = box.querySelector('[data-x=leave]');
+  if (leave) leave.onclick = () => {
+    confirmModal('Покинуть сервер?', `Вы выйдете с сервера «${g.name}». Вернуться можно по приглашению.`, async () => {
+      await api('POST', '/api/guilds/' + g.id + '/leave');
+      closeModal();
+    }, { yesLabel: 'Покинуть' });
+  };
+}
+
+function renderSettingsRoles(box) {
+  const roles = S.detail.roles;
+  let html = '<button class="btn small" data-x="new-role" style="margin-bottom:12px">+ Создать роль</button>';
+  for (const r of roles) {
+    html += `
+      <div class="role-row">
+        <span class="role-dot" style="background:${esc(r.color || '#949ba4')}"></span>
+        <span class="r-name">${esc(r.name)}</span>
+        ${r.is_default ? '<span class="r-tag">по умолчанию</span>' : `
+          <button class="btn small secondary" data-edit-role="${r.id}">Изменить</button>
+          <button class="btn small ghost" data-del-role="${r.id}">Удалить</button>`}
+      </div>`;
+  }
+  box.innerHTML = html;
+  box.querySelector('[data-x=new-role]').onclick = () => roleModal(null);
+  box.querySelectorAll('[data-edit-role]').forEach((b) => {
+    b.onclick = () => roleModal(S.detail.roles.find((r) => r.id === Number(b.dataset.editRole)));
+  });
+  box.querySelectorAll('[data-del-role]').forEach((b) => {
+    b.onclick = () => {
+      const r = S.detail.roles.find((x) => x.id === Number(b.dataset.delRole));
+      confirmModal('Удалить роль?', `Роль «${r.name}» будет снята со всех участников и удалена.`, async () => {
+        await api('DELETE', '/api/roles/' + r.id);
+        closeModal();
+        toast('Роль удалена', 'ok');
+      }, { yesLabel: 'Удалить' });
+    };
+  });
+}
+
+function roleModal(role) {
+  const isEdit = !!role;
+  const iAmOwner = S.detail.guild.owner_id === S.me.id;
+  const perms = role ? role.permissions : (PERMS.VIEW | PERMS.SEND);
+  const permChecks = PERM_LABELS.map(([bit, label]) => {
+    const disabled = bit === PERMS.ADMIN && !iAmOwner;
+    return `<label class="perm-item"><input type="checkbox" data-perm="${bit}"
+      ${perms & bit ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${esc(label)}</span></label>`;
+  }).join('');
+  openModal(isEdit ? 'Изменить роль' : 'Новая роль', `
+    <div style="display:flex;gap:12px;align-items:flex-end">
+      <div class="field" style="flex:1"><label>Название роли</label>
+        <input type="text" id="r-name" maxlength="64" value="${esc(role ? role.name : '')}" placeholder="Например, Модератор"></div>
+      <div class="field"><label>Цвет</label>
+        <input type="color" class="color-input" id="r-color" value="${esc(role && role.color ? role.color : '#949ba4')}"></div>
+    </div>
+    <div class="section-title">Права</div>
+    <div class="perm-grid">${permChecks}</div>
+    ${!iAmOwner ? '<p class="modal-text" style="font-size:12.5px">Право «Администратор» выдаёт только владелец сервера.</p>' : ''}
+    <div class="modal-actions">
+      <button class="btn secondary" data-x="cancel">Отмена</button>
+      <button class="btn" data-x="ok">${isEdit ? 'Сохранить' : 'Создать'}</button>
+    </div>`, {
+    onMount(ov) {
+      ov.querySelector('[data-x=cancel]').onclick = () => settingsModal('roles');
+      ov.querySelector('[data-x=ok]').onclick = async () => {
+        const name = ov.querySelector('#r-name').value.trim();
+        if (!name) { toast('Введите название роли', 'error'); return; }
+        let p = 0;
+        ov.querySelectorAll('[data-perm]').forEach((c) => { if (c.checked) p |= Number(c.dataset.perm); });
+        const color = ov.querySelector('#r-color').value;
+        try {
+          if (isEdit) {
+            await api('PATCH', '/api/roles/' + role.id, { name, color, permissions: p });
+            toast('Роль сохранена', 'ok');
+          } else {
+            await api('POST', `/api/guilds/${S.guildId}/roles`, { name, color, permissions: p });
+            toast('Роль создана', 'ok');
+          }
+          settingsModal('roles');
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    },
+  });
+}
+
+async function renderSettingsBans(box) {
+  box.innerHTML = '<p class="modal-text">Загрузка…</p>';
+  try {
+    const bans = await api('GET', `/api/guilds/${S.guildId}/bans`);
+    if (bans.length === 0) {
+      box.innerHTML = '<p class="modal-text">Список банов пуст. Забанить участника можно через его профиль в списке участников.</p>';
+      return;
+    }
+    let html = '';
+    for (const b of bans) {
+      html += `
+        <div class="role-row">
+          ${avatarHTML(b.user, 28)}
+          <span class="r-name">${esc(b.user ? b.user.username : 'ID ' + b.user_id)}</span>
+          <span class="r-tag">${esc(b.reason || 'без причины')} · ${fmtDate(b.created_at)}</span>
+          <button class="btn small secondary" data-unban="${b.user_id}">Разбанить</button>
+        </div>`;
+    }
+    box.innerHTML = html;
+    box.querySelectorAll('[data-unban]').forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await api('DELETE', `/api/guilds/${S.guildId}/bans/${btn.dataset.unban}`);
+          toast('Пользователь разбанен', 'ok');
+          renderSettingsBans(box);
+        } catch (e) { toast(e.message, 'error'); }
+      };
+    });
+  } catch (e) { box.innerHTML = `<p class="modal-text">${esc(e.message)}</p>`; }
+}
+
+/* ---------- Профиль участника и модерация ---------- */
+
+function memberModal(uid) {
+  const m = memberById(uid);
+  if (!m) return;
+  const u = m.user;
+  const owner = uid === S.detail.guild.owner_id;
+  const muted = m.muted_until > Date.now();
+  const moderatable = canModerate(uid);
+  const iAmOwner = S.detail.guild.owner_id === S.me.id;
+
+  const roleChips = m.role_ids.map((rid) => {
+    const r = S.detail.roles.find((x) => x.id === rid);
+    if (!r) return '';
+    return `<span class="chip"><span class="role-dot" style="background:${esc(r.color || '#949ba4')}"></span>${esc(r.name)}</span>`;
+  }).join('');
+
+  let actions = '';
+  if (moderatable) {
+    if (hasPerm(PERMS.MANAGE_ROLES)) {
+      const checks = S.detail.roles.filter((r) => !r.is_default).map((r) => {
+        const dis = (r.permissions & PERMS.ADMIN) && !iAmOwner;
+        return `<label class="perm-item"><input type="checkbox" data-mrole="${r.id}"
+          ${m.role_ids.includes(r.id) ? 'checked' : ''} ${dis ? 'disabled' : ''}>
+          <span><span class="role-dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${esc(r.color || '#949ba4')}"></span> ${esc(r.name)}</span></label>`;
+      }).join('');
+      if (checks) {
+        actions += `<div class="section-title">Роли участника</div>
+          <div class="perm-grid">${checks}</div>
+          <button class="btn small" data-x="save-roles">Сохранить роли</button>`;
+      }
+    }
+    if (hasPerm(PERMS.MUTE)) {
+      actions += `<div class="section-title">Мут (блокировка чата)</div>
+        <div class="mod-actions">
+          ${muted ? `<button class="btn small secondary" data-x="unmute">Снять мут (до ${fmtDateTime(m.muted_until)})</button>` : `
+            <button class="btn small secondary" data-mute="10">10 минут</button>
+            <button class="btn small secondary" data-mute="60">1 час</button>
+            <button class="btn small secondary" data-mute="1440">24 часа</button>`}
+        </div>`;
+    }
+    if (hasPerm(PERMS.KICK) || hasPerm(PERMS.BAN)) {
+      actions += `<div class="section-title">Модерация</div><div class="mod-actions">
+        ${hasPerm(PERMS.KICK) ? '<button class="btn small danger" data-x="kick">Кикнуть</button>' : ''}
+        ${hasPerm(PERMS.BAN) ? '<button class="btn small danger" data-x="ban">Забанить</button>' : ''}
+      </div>`;
+    }
+  }
+
+  openModal('Профиль участника', `
+    <div class="member-card-head">
+      ${avatarHTML(u, 80)}
+      <div>
+        <div class="mc-name" style="color:${esc(roleColorFor(uid))}">${esc(u.username)} ${owner ? '👑' : ''} ${muted ? '🔇' : ''}</div>
+        <div class="mc-sub">${m.online ? '🟢 в сети' : '⚪ не в сети'} · на сервере с ${fmtDate(m.joined_at)}</div>
+        <div class="chips">${roleChips || '<span class="chip">Участник</span>'}</div>
+      </div>
+    </div>
+    ${actions || (owner ? '<p class="modal-text">Это владелец сервера.</p>' : '')}`, {
+    onMount(ov) {
+      const saveRoles = ov.querySelector('[data-x=save-roles]');
+      if (saveRoles) saveRoles.onclick = async () => {
+        const ids = [];
+        ov.querySelectorAll('[data-mrole]').forEach((c) => { if (c.checked) ids.push(Number(c.dataset.mrole)); });
+        try {
+          await api('PUT', `/api/guilds/${S.guildId}/members/${uid}/roles`, { role_ids: ids });
+          closeModal();
+          toast('Роли обновлены', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      };
+      ov.querySelectorAll('[data-mute]').forEach((b) => {
+        b.onclick = async () => {
+          try {
+            await api('POST', `/api/guilds/${S.guildId}/members/${uid}/mute`, { minutes: Number(b.dataset.mute) });
+            closeModal();
+            toast('Мут выдан', 'ok');
+          } catch (e) { toast(e.message, 'error'); }
+        };
+      });
+      const unmute = ov.querySelector('[data-x=unmute]');
+      if (unmute) unmute.onclick = async () => {
+        try {
+          await api('DELETE', `/api/guilds/${S.guildId}/members/${uid}/mute`);
+          closeModal();
+          toast('Мут снят', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      };
+      const kick = ov.querySelector('[data-x=kick]');
+      if (kick) kick.onclick = () => {
+        confirmModal('Кикнуть участника?', `${u.username} будет исключён(а) с сервера. Вернуться можно по приглашению.`, async () => {
+          await api('POST', `/api/guilds/${S.guildId}/members/${uid}/kick`);
+          closeModal();
+          toast('Участник исключён', 'ok');
+        }, { yesLabel: 'Кикнуть' });
+      };
+      const ban = ov.querySelector('[data-x=ban]');
+      if (ban) ban.onclick = () => {
+        confirmModal('Забанить участника?', `${u.username} будет заблокирован(а) на сервере и не сможет вернуться по приглашению.`, async (ov2) => {
+          const reason = ov2.querySelector('#ban-reason').value.trim();
+          await api('POST', `/api/guilds/${S.guildId}/bans`, { user_id: uid, reason });
+          closeModal();
+          toast('Участник забанен', 'ok');
+        }, {
+          yesLabel: 'Забанить',
+          extraHTML: '<div class="field" style="margin-top:12px"><label>Причина (необязательно)</label><input type="text" id="ban-reason" maxlength="200"></div>',
+        });
+      };
+    },
+  });
+}
+
+/* ---------- Свой профиль ---------- */
+
+function profileModal() {
+  const u = S.me;
+  openModal('Мой профиль', `
+    <div class="member-card-head">
+      <div id="p-ava">${avatarHTML(u, 80)}</div>
+      <div>
+        <div class="mc-name">${esc(u.username)}</div>
+        <div class="mc-sub">В Raut с ${fmtDate(u.created_at)}</div>
+        <label class="btn small secondary" style="margin-top:8px;cursor:pointer">
+          Загрузить аватар<input type="file" id="p-file" accept="image/png,image/jpeg,image/gif" style="display:none">
+        </label>
+      </div>
+    </div>
+    <div class="section-title">Ник</div>
+    <div style="display:flex;gap:8px">
+      <input type="text" id="p-name" maxlength="32" value="${esc(u.username)}" style="flex:1;background:var(--rail);border:1px solid var(--border);border-radius:6px;padding:10px 12px">
+      <button class="btn" data-x="save-name">Сохранить</button>
+    </div>
+    <div class="section-title">Смена пароля</div>
+    <div class="field"><input type="password" id="p-cur" placeholder="Текущий пароль" style="background:var(--rail);border:1px solid var(--border);border-radius:6px;padding:10px 12px;width:100%"></div>
+    <div style="display:flex;gap:8px">
+      <input type="password" id="p-new" placeholder="Новый пароль (мин. 8 символов)" style="flex:1;background:var(--rail);border:1px solid var(--border);border-radius:6px;padding:10px 12px">
+      <button class="btn" data-x="save-pass">Сменить</button>
+    </div>
+    <div class="section-title">Мои данные (152-ФЗ)</div>
+    <p class="modal-text" style="font-size:13px">Согласие на обработку ПДн дано ${fmtDateTime(u.consent_at)} (версия политики ${esc(u.consent_version || '1.0')}).
+    Вы можете выгрузить свои данные или удалить аккаунт — сообщения будут обезличены.</p>
+    <div class="mod-actions">
+      <button class="btn small secondary" data-x="export">Выгрузить мои данные</button>
+      <button class="btn small danger" data-x="delete-me">Удалить аккаунт</button>
+    </div>`, {
+    onMount(ov) {
+      ov.querySelector('#p-file').onchange = async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024) { toast('Файл больше 2 МБ', 'error'); return; }
+        const fd = new FormData();
+        fd.append('avatar', file);
+        try {
+          const res = await apiUpload('/api/me/avatar', fd);
+          S.me.avatar_url = res.avatar_url;
+          ov.querySelector('#p-ava').innerHTML = avatarHTML(S.me, 80);
+          renderUserPanel();
+          toast('Аватар обновлён', 'ok');
+        } catch (err) { toast(err.message, 'error'); }
+      };
+      ov.querySelector('[data-x=save-name]').onclick = async () => {
+        try {
+          const nu = await api('PATCH', '/api/me', { username: ov.querySelector('#p-name').value.trim() });
+          S.me.username = nu.username;
+          renderUserPanel();
+          closeModal();
+          toast('Ник изменён', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      };
+      ov.querySelector('[data-x=save-pass]').onclick = async () => {
+        try {
+          await api('POST', '/api/me/password', {
+            current_password: ov.querySelector('#p-cur').value,
+            new_password: ov.querySelector('#p-new').value,
+          });
+          ov.querySelector('#p-cur').value = '';
+          ov.querySelector('#p-new').value = '';
+          toast('Пароль изменён', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      };
+      ov.querySelector('[data-x=export]').onclick = async () => {
+        try {
+          const res = await fetch('/api/me/export', { headers: { 'Authorization': 'Bearer ' + S.token } });
+          if (!res.ok) throw new ApiError('Не удалось выгрузить данные', res.status);
+          const blob = await res.blob();
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'raut-my-data.json';
+          a.click();
+          URL.revokeObjectURL(a.href);
+        } catch (e) { toast(e.message, 'error'); }
+      };
+      ov.querySelector('[data-x=delete-me]').onclick = () => {
+        confirmModal('Удалить аккаунт?', 'Ник, пароль и аватар будут стёрты, сообщения обезличены. Это действие необратимо.', async () => {
+          await api('DELETE', '/api/me');
+          closeModal();
+          logoutLocal();
+          toast('Аккаунт удалён', 'ok');
+        }, { yesLabel: 'Удалить навсегда' });
+      };
+    },
+  });
+}
+
+/* ---------- События WebSocket ---------- */
+
+function setConnState(state) {
+  S.connState = state;
+  const b = $('#conn-banner');
+  if (state === 'online') b.classList.add('hidden');
+  else {
+    b.classList.remove('hidden');
+    b.textContent = state === 'reconnect' ? 'Соединение потеряно, переподключаемся…' : 'Нет соединения с сервером';
+  }
+}
+
+function handleEvent(ev) {
+  const d = ev.data;
+  switch (ev.type) {
+    case 'ready': {
+      // Сливаем, а не затираем: /api/me содержит поля согласия (152-ФЗ).
+      S.me = Object.assign({}, S.me, d.user);
+      S.guilds = d.guilds || [];
+      cacheUser(S.me);
+      if (S.guildId && !S.guilds.some((g) => g.id === S.guildId)) { S.guildId = null; S.detail = null; }
+      if (!S.guildId && S.guilds.length) S.guildId = S.guilds[0].id;
+      renderRail();
+      renderUserPanel();
+      if (S.guildId) loadGuild();
+      else renderEmptyChat();
+      if (S.pendingInvite) {
+        const code = S.pendingInvite;
+        S.pendingInvite = null;
+        joinModal(code);
+      }
+      break;
+    }
+    case 'guild.joined': {
+      if (!S.guilds.some((g) => g.id === d.id)) {
+        S.guilds.push(d);
+        renderRail();
+        if (!S.guildId) selectGuild(d.id);
+      }
+      break;
+    }
+    case 'guild.left':
+    case 'guild.deleted': {
+      const gid = d.guild_id;
+      S.guilds = S.guilds.filter((g) => g.id !== gid);
+      S.unreadGuilds.delete(gid);
+      if (S.guildId === gid) {
+        S.guildId = S.guilds.length ? S.guilds[0].id : null;
+        S.detail = null;
+        S.channelId = null;
+        S.messages = [];
+        if (S.guildId) loadGuild();
+        else { renderRail(); renderSidebar(); renderEmptyChat(); renderMembers(); }
+      } else renderRail();
+      if (ev.type === 'guild.left' && d.reason === 'kick') toast('Вас исключили с сервера', 'error');
+      if (ev.type === 'guild.left' && d.reason === 'ban') toast('Вы заблокированы на сервере', 'error');
+      if (ev.type === 'guild.deleted') toast('Сервер был удалён владельцем');
+      break;
+    }
+    case 'guild.updated': {
+      const g = S.guilds.find((x) => x.id === d.id);
+      if (g) Object.assign(g, d);
+      if (S.detail && S.detail.guild.id === d.id) S.detail.guild = d;
+      renderRail();
+      renderSidebar();
+      break;
+    }
+    case 'channel.created': {
+      if (S.detail && d.guild_id === S.guildId) {
+        if (!S.detail.channels.some((c) => c.id === d.id)) S.detail.channels.push(d);
+        renderSidebar();
+      }
+      break;
+    }
+    case 'channel.updated': {
+      if (S.detail && d.guild_id === S.guildId) {
+        const i = S.detail.channels.findIndex((c) => c.id === d.id);
+        if (i >= 0) S.detail.channels[i] = d;
+        renderSidebar();
+        renderChatHeader();
+        renderComposer();
+      }
+      break;
+    }
+    case 'channel.deleted': {
+      if (S.detail && d.guild_id === S.guildId) {
+        S.detail.channels = S.detail.channels.filter((c) => c.id !== d.channel_id);
+        S.unreadChannels.delete(d.channel_id);
+        if (S.channelId === d.channel_id) {
+          S.channelId = S.detail.channels.length ? S.detail.channels[0].id : null;
+          loadMessages().then(() => { renderAll(); scrollToBottom(); });
+        } else renderSidebar();
+      }
+      break;
+    }
+    case 'message.new': {
+      cacheUser(d.author);
+      if (d.channel_id === S.channelId && d.guild_id === S.guildId) {
+        appendMessage(d);
+      } else {
+        S.unreadChannels.add(d.channel_id);
+        if (d.guild_id !== S.guildId) S.unreadGuilds.add(d.guild_id);
+        renderSidebar();
+        renderRail();
+      }
+      break;
+    }
+    case 'message.delete': {
+      if (d.channel_id === S.channelId) removeMessageLocal(d.message_id);
+      break;
+    }
+    case 'member.joined': {
+      if (S.detail && d.guild_id === S.guildId) {
+        cacheUser(d.member.user);
+        if (!S.detail.members.some((m) => m.user.id === d.member.user.id)) S.detail.members.push(d.member);
+        renderMembers();
+      }
+      break;
+    }
+    case 'member.left': {
+      if (S.detail && d.guild_id === S.guildId) {
+        S.detail.members = S.detail.members.filter((m) => m.user.id !== d.user_id);
+        renderMembers();
+      }
+      break;
+    }
+    case 'member.updated': {
+      if (S.detail && d.guild_id === S.guildId) {
+        const i = S.detail.members.findIndex((m) => m.user.id === d.member.user.id);
+        if (i >= 0) S.detail.members[i] = d.member;
+        cacheUser(d.member.user);
+        renderMembers();
+        renderMessages();
+        if (S.me && d.member.user.id === S.me.id) {
+          loadGuild();
+        }
+      }
+      break;
+    }
+    case 'presence': {
+      if (S.detail && d.guild_id === S.guildId) {
+        const m = memberById(d.user_id);
+        if (m) { m.online = d.online; renderMembers(); }
+      }
+      break;
+    }
+    case 'user.updated': {
+      cacheUser(d);
+      if (S.me && d.id === S.me.id) {
+        S.me.username = d.username;
+        S.me.avatar_url = d.avatar_url;
+        renderUserPanel();
+      }
+      if (S.detail) {
+        const m = memberById(d.id);
+        if (m) m.user = d;
+        renderMembers();
+        renderMessages();
+      }
+      break;
+    }
+    case 'typing': {
+      if (S.me && d.user_id === S.me.id) break;
+      let map = S.typing.get(d.channel_id);
+      if (!map) { map = new Map(); S.typing.set(d.channel_id, map); }
+      map.set(d.user_id, Date.now() + 5000);
+      if (d.channel_id === S.channelId) renderTyping();
+      break;
+    }
+    case 'role.created':
+    case 'role.updated': {
+      if (S.detail && d.guild_id === S.guildId) {
+        const i = S.detail.roles.findIndex((r) => r.id === d.role.id);
+        if (i >= 0) S.detail.roles[i] = d.role;
+        else S.detail.roles.push(d.role);
+        renderMembers();
+        renderMessages();
+      }
+      break;
+    }
+    case 'role.deleted': {
+      if (S.detail && d.guild_id === S.guildId) {
+        S.detail.roles = S.detail.roles.filter((r) => r.id !== d.role_id);
+        for (const m of S.detail.members) m.role_ids = m.role_ids.filter((id) => id !== d.role_id);
+        renderMembers();
+        renderMessages();
+      }
+      break;
+    }
+  }
+}
+
+/* ---------- Глобальные обработчики ---------- */
+
+document.addEventListener('click', async (e) => {
+  const t = e.target instanceof Element ? e.target : null;
+  if (!t) return;
+  const actionEl = t.closest('[data-action]');
+  if (actionEl) {
+    const a = actionEl.dataset.action;
+    if (a === 'new-guild') newGuildModal();
+    else if (a === 'join-guild') joinModal(S.pendingInvite || '');
+    else if (a === 'invite') inviteModal();
+    else if (a === 'settings') settingsModal('overview');
+    else if (a === 'new-channel') channelModal(null);
+    else if (a === 'rename-channel') channelModal(activeChannel());
+    else if (a === 'delete-channel') {
+      const c = activeChannel();
+      if (c) confirmModal('Удалить канал?', `Канал #${c.name} и все его сообщения будут удалены безвозвратно.`, async () => {
+        await api('DELETE', '/api/channels/' + c.id);
+        closeModal();
+        toast('Канал удалён', 'ok');
+      }, { yesLabel: 'Удалить' });
+    }
+    else if (a === 'profile') profileModal();
+    else if (a === 'logout') doLogout();
+    else if (a === 'load-more') loadOlder();
+    return;
+  }
+  const guildEl = t.closest('[data-guild]');
+  if (guildEl) { selectGuild(Number(guildEl.dataset.guild)); return; }
+  const chEdit = t.closest('[data-edit-channel]');
+  if (chEdit) {
+    e.stopPropagation();
+    const c = S.detail.channels.find((x) => x.id === Number(chEdit.dataset.editChannel));
+    if (c) channelModal(c);
+    return;
+  }
+  const chEl = t.closest('[data-channel]');
+  if (chEl) { selectChannel(Number(chEl.dataset.channel)); return; }
+  const delMsg = t.closest('.msg-del');
+  if (delMsg) {
+    const id = Number(delMsg.closest('.msg').dataset.id);
+    confirmModal('Удалить сообщение?', 'Сообщение будет удалено для всех участников.', async () => {
+      await api('DELETE', '/api/messages/' + id);
+      removeMessageLocal(id);
+      closeModal();
+    }, { yesLabel: 'Удалить' });
+    return;
+  }
+  const userEl = t.closest('[data-user]');
+  if (userEl && S.detail) { memberModal(Number(userEl.dataset.user)); return; }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeModal();
+});
+
+/* Периодическая уборка индикаторов «печатает» и проверка мута. */
+setInterval(() => {
+  const now = Date.now();
+  let changed = false;
+  for (const [ch, map] of S.typing) {
+    for (const [uid, exp] of map) {
+      if (exp < now) { map.delete(uid); changed = true; }
+    }
+    if (map.size === 0) S.typing.delete(ch);
+  }
+  if (changed) renderTyping();
+  const me = myMember();
+  if (me && me.muted_until && me.muted_until < now && $('#composer-wrap .mute-note')) {
+    me.muted_until = 0;
+    renderComposer();
+  }
+}, 1000);
+
+/* ---------- Старт ---------- */
+boot();

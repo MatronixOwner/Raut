@@ -1,0 +1,499 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"log"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// --- Инфраструктура тестов ---
+
+type testEnv struct {
+	t    *testing.T
+	http *httptest.Server
+	srv  *Server
+}
+
+func newTestEnv(t *testing.T) *testEnv {
+	t.Helper()
+	srv, err := New(Config{
+		DataDir: t.TempDir(),
+		Logger:  log.New(io.Discard, "", 0),
+		Version: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() { hs.Close(); srv.Close() })
+	return &testEnv{t: t, http: hs, srv: srv}
+}
+
+// doJSON выполняет REST-запрос и проверяет статус.
+func (e *testEnv) doJSON(method, path string, body any, token string, wantStatus int) map[string]any {
+	e.t.Helper()
+	var rdr io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rdr = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, e.http.URL+path, rdr)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != wantStatus {
+		e.t.Fatalf("%s %s: статус %d (ожидался %d), тело: %s", method, path, resp.StatusCode, wantStatus, raw)
+	}
+	var out map[string]any
+	if len(raw) > 0 && raw[0] == '{' {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			e.t.Fatalf("не JSON: %s", raw)
+		}
+	}
+	return out
+}
+
+func (e *testEnv) doList(method, path, token string, wantStatus int) []map[string]any {
+	e.t.Helper()
+	req, _ := http.NewRequest(method, e.http.URL+path, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != wantStatus {
+		e.t.Fatalf("%s %s: статус %d (ожидался %d), тело: %s", method, path, resp.StatusCode, wantStatus, raw)
+	}
+	var out []map[string]any
+	if len(raw) > 0 && raw[0] == '[' {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			e.t.Fatalf("не JSON-массив: %s", raw)
+		}
+	}
+	return out
+}
+
+func (e *testEnv) register(name string) (token string, id int64) {
+	e.t.Helper()
+	out := e.doJSON("POST", "/api/auth/register", map[string]any{
+		"username": name, "password": "пароль-12345", "consent": true,
+	}, "", 201)
+	token = out["token"].(string)
+	id = int64(out["user"].(map[string]any)["id"].(float64))
+	return token, id
+}
+
+// wsConnect подключает WebSocket и читает событие ready.
+func (e *testEnv) wsConnect(token string) *websocket.Conn {
+	e.t.Helper()
+	url := "ws" + strings.TrimPrefix(e.http.URL, "http") + "/api/ws?token=" + token
+	conn, resp, err := websocket.DefaultDialer.Dial(url, nil)
+	if err != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		e.t.Fatalf("WS подключение: %v (статус %d)", err, status)
+	}
+	e.t.Cleanup(func() { conn.Close() })
+	ev := readEvent(e.t, conn)
+	if ev["type"] != "ready" {
+		e.t.Fatalf("первое событие должно быть ready, получено: %v", ev["type"])
+	}
+	return conn
+}
+
+func readEvent(t *testing.T, conn *websocket.Conn) map[string]any {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, raw, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("чтение WS: %v", err)
+	}
+	var ev map[string]any
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		t.Fatalf("событие не JSON: %s", raw)
+	}
+	return ev
+}
+
+// expectEvent ждёт событие нужного типа, пропуская остальные.
+func expectEvent(t *testing.T, conn *websocket.Conn, typ string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		ev := readEvent(t, conn)
+		if ev["type"] == typ {
+			return ev
+		}
+	}
+	t.Fatalf("событие %s не получено за 5 секунд", typ)
+	return nil
+}
+
+func dataOf(ev map[string]any) map[string]any {
+	if ev["data"] == nil {
+		return map[string]any{}
+	}
+	return ev["data"].(map[string]any)
+}
+
+// --- Сквозной сценарий MVP ---
+
+func TestEndToEnd(t *testing.T) {
+	e := newTestEnv(t)
+
+	// 1. Регистрация и авторизация.
+	e.doJSON("POST", "/api/auth/register", map[string]any{
+		"username": "БезСогласия", "password": "пароль-12345", "consent": false,
+	}, "", 400)
+	aliceTok, aliceID := e.register("Алиса")
+	bobTok, bobID := e.register("Борис")
+	carolTok, carolID := e.register("Вера")
+
+	// Ник уникален без учёта регистра.
+	e.doJSON("POST", "/api/auth/register", map[string]any{
+		"username": "алиса", "password": "пароль-12345", "consent": true,
+	}, "", 409)
+
+	// Неверный пароль.
+	e.doJSON("POST", "/api/auth/login", map[string]any{
+		"username": "Алиса", "password": "неверный-пароль",
+	}, "", 401)
+	// Вход с правильным паролем (в т.ч. кириллица в другом регистре).
+	e.doJSON("POST", "/api/auth/login", map[string]any{
+		"username": "АЛИСА", "password": "пароль-12345",
+	}, "", 200)
+
+	// Без токена — 401.
+	e.doJSON("GET", "/api/guilds", nil, "", 401)
+
+	// 2. Создание сервера: канал «общий» и роль «Участник» создаются автоматически.
+	g := e.doJSON("POST", "/api/guilds", map[string]any{"name": "Друзья"}, aliceTok, 201)
+	gid := int64(g["id"].(float64))
+	detail := e.doJSON("GET", fmt.Sprintf("/api/guilds/%d", gid), nil, aliceTok, 200)
+	channels := detail["channels"].([]any)
+	if len(channels) != 1 || channels[0].(map[string]any)["name"] != "общий" {
+		t.Fatal("должен быть создан канал «общий»")
+	}
+	roles := detail["roles"].([]any)
+	if len(roles) != 1 || roles[0].(map[string]any)["name"] != "Участник" {
+		t.Fatal("должна быть создана роль «Участник»")
+	}
+	if int64(detail["my_permissions"].(float64)) != PermAll {
+		t.Fatal("владелец должен обладать всеми правами")
+	}
+	generalID := int64(channels[0].(map[string]any)["id"].(float64))
+
+	// 3. Каналы: создание и переименование.
+	ch := e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/channels", gid), map[string]any{"name": "Флудилка"}, aliceTok, 201)
+	chID := int64(ch["id"].(float64))
+	if ch["name"] != "флудилка" {
+		t.Fatal("имя канала должно нормализоваться")
+	}
+
+	// 4. Приглашение и вход второго пользователя.
+	inv := e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/invites", gid), nil, aliceTok, 201)
+	code := inv["code"].(string)
+	info := e.doJSON("GET", "/api/invites/"+code, nil, bobTok, 200)
+	if info["guild_name"] != "Друзья" {
+		t.Fatal("превью приглашения должно показывать имя сервера")
+	}
+	e.doJSON("POST", "/api/invites/"+code+"/join", nil, bobTok, 200)
+	e.doJSON("POST", "/api/invites/"+code+"/join", nil, carolTok, 200)
+
+	// Чужой сервер не виден: создадим отдельный сервер Веры и проверим изоляцию.
+	other := e.doJSON("POST", "/api/guilds", map[string]any{"name": "Секретный"}, carolTok, 201)
+	otherID := int64(other["id"].(float64))
+	e.doJSON("GET", fmt.Sprintf("/api/guilds/%d", otherID), nil, bobTok, 403)
+
+	// 5. Реальное время: оба клиента на WebSocket.
+	aliceWS := e.wsConnect(aliceTok)
+	bobWS := e.wsConnect(bobTok)
+	// Алиса видит, что Борис в сети (пропускаем прочие события presence).
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pres := expectEvent(t, aliceWS, "presence")
+		if int64(dataOf(pres)["user_id"].(float64)) == bobID && dataOf(pres)["online"] == true {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ожидалось присутствие Бориса в сети")
+		}
+	}
+
+	// Алиса шлёт сообщение — Борис получает его мгновенно, без перезагрузки.
+	start := time.Now()
+	msg := e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", chID), map[string]any{"content": "Привет, Борис!"}, aliceTok, 201)
+	msgID := int64(msg["id"].(float64))
+	ev := expectEvent(t, bobWS, "message.new")
+	if time.Since(start) > 3*time.Second {
+		t.Fatal("сообщение шло дольше 3 секунд — это не реальное время")
+	}
+	md := dataOf(ev)
+	if md["content"] != "Привет, Борис!" || int64(md["channel_id"].(float64)) != chID {
+		t.Fatalf("неверное содержимое события: %v", md)
+	}
+	if md["author"].(map[string]any)["username"] != "Алиса" {
+		t.Fatal("в событии должен быть автор")
+	}
+
+	// Ответ Бориса — Алиса получает (своё сообщение Алиса тоже получает по WS, пропускаем его).
+	e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", chID), map[string]any{"content": "И тебе привет!"}, bobTok, 201)
+	for {
+		ev = expectEvent(t, aliceWS, "message.new")
+		if dataOf(ev)["content"] == "И тебе привет!" {
+			break
+		}
+	}
+
+	// Пустое сообщение отклоняется.
+	e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", chID), map[string]any{"content": "   "}, aliceTok, 400)
+
+	// 6. Переименование канала приходит по WS.
+	e.doJSON("PATCH", fmt.Sprintf("/api/channels/%d", chID), map[string]any{"name": "Болталка"}, aliceTok, 200)
+	ev = expectEvent(t, bobWS, "channel.updated")
+	if dataOf(ev)["name"] != "болталка" {
+		t.Fatal("Борис не получил переименование канала")
+	}
+
+	// Переименование сервера.
+	e.doJSON("PATCH", fmt.Sprintf("/api/guilds/%d", gid), map[string]any{"name": "Лучшие друзья"}, aliceTok, 200)
+	ev = expectEvent(t, bobWS, "guild.updated")
+	if dataOf(ev)["name"] != "Лучшие друзья" {
+		t.Fatal("Борис не получил переименование сервера")
+	}
+
+	// «Печатает…» доходит до второго клиента.
+	if err := bobWS.WriteJSON(map[string]any{"type": "typing", "data": map[string]any{"channel_id": chID}}); err != nil {
+		t.Fatal(err)
+	}
+	ev = expectEvent(t, aliceWS, "typing")
+	if int64(dataOf(ev)["user_id"].(float64)) != bobID {
+		t.Fatal("Алиса не получила индикатор набора текста")
+	}
+
+	// 7. Роли: Алиса создаёт роль модератора и назначает Борису.
+	modPerms := PermViewChannels | PermSendMessages | PermManageMessages | PermMuteMembers | PermKickMembers | PermManageRoles
+	role := e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/roles", gid), map[string]any{
+		"name": "Модератор", "color": "#e67e22", "permissions": modPerms,
+	}, aliceTok, 201)
+	roleID := int64(role["id"].(float64))
+	expectEvent(t, bobWS, "role.created")
+	e.doJSON("PUT", fmt.Sprintf("/api/guilds/%d/members/%d/roles", gid, bobID), map[string]any{
+		"role_ids": []int64{roleID},
+	}, aliceTok, 200)
+	expectEvent(t, bobWS, "member.updated")
+
+	// Защита от эскалации: модератор не может создать роль администратора.
+	e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/roles", gid), map[string]any{
+		"name": "Хакер", "permissions": PermAdministrator,
+	}, bobTok, 403)
+
+	// У Веры нет прав модерации.
+	e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/members/%d/kick", gid, bobID), nil, carolTok, 403)
+
+	// 8. Удаление сообщений: модератор удаляет чужое, обычный участник — нет.
+	cmsg := e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", chID), map[string]any{"content": "Сообщение Веры"}, carolTok, 201)
+	cmsgID := int64(cmsg["id"].(float64))
+	e.doJSON("DELETE", fmt.Sprintf("/api/messages/%d", cmsgID), nil, bobTok, 200)
+	ev = expectEvent(t, aliceWS, "message.delete")
+	if int64(dataOf(ev)["message_id"].(float64)) != cmsgID {
+		t.Fatal("событие удаления должно содержать id сообщения")
+	}
+	// Вера не может удалить сообщение Алисы.
+	e.doJSON("DELETE", fmt.Sprintf("/api/messages/%d", msgID), nil, carolTok, 403)
+	// Алиса (владелец) может удалить любое.
+	e.doJSON("DELETE", fmt.Sprintf("/api/messages/%d", msgID), nil, aliceTok, 200)
+
+	// 9. Мут: Борис заглушает Веру, она не может писать; после снятия — может.
+	e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/members/%d/mute", gid, carolID), map[string]any{"minutes": 10}, bobTok, 200)
+	expectEvent(t, bobWS, "member.updated")
+	e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", chID), map[string]any{"content": "не пройдёт"}, carolTok, 403)
+	// Модератор не может замутить владельца.
+	e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/members/%d/mute", gid, aliceID), map[string]any{"minutes": 10}, bobTok, 403)
+	e.doJSON("DELETE", fmt.Sprintf("/api/guilds/%d/members/%d/mute", gid, carolID), nil, bobTok, 200)
+	e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", chID), map[string]any{"content": "снова могу писать"}, carolTok, 201)
+
+	// 10. Кик: Вера получает guild.left и выпадает из списка участников.
+	carolWS := e.wsConnect(carolTok)
+	e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/members/%d/kick", gid, carolID), nil, bobTok, 200)
+	ev = expectEvent(t, carolWS, "guild.left")
+	if dataOf(ev)["reason"] != "kick" {
+		t.Fatalf("причина исключения должна быть kick: %v", ev)
+	}
+	e.doJSON("GET", fmt.Sprintf("/api/guilds/%d", gid), nil, carolTok, 403)
+	// Возврат по приглашению после кика возможен.
+	e.doJSON("POST", "/api/invites/"+code+"/join", nil, carolTok, 200)
+
+	// 11. Бан: вход по приглашению запрещён; разбан — снова можно.
+	e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/bans", gid), map[string]any{
+		"user_id": carolID, "reason": "спам",
+	}, aliceTok, 200)
+	ev = expectEvent(t, carolWS, "guild.left")
+	if dataOf(ev)["reason"] != "ban" {
+		t.Fatalf("причина должна быть ban: %v", ev)
+	}
+	e.doJSON("POST", "/api/invites/"+code+"/join", nil, carolTok, 403)
+	bans := e.doList("GET", fmt.Sprintf("/api/guilds/%d/bans", gid), aliceTok, 200)
+	if len(bans) != 1 || bans[0]["reason"] != "спам" {
+		t.Fatalf("список банов неверен: %v", bans)
+	}
+	// Модератор без права бана не видит список банов.
+	e.doList("GET", fmt.Sprintf("/api/guilds/%d/bans", gid), bobTok, 403)
+	e.doJSON("DELETE", fmt.Sprintf("/api/guilds/%d/bans/%d", gid, carolID), nil, aliceTok, 200)
+	e.doJSON("POST", "/api/invites/"+code+"/join", nil, carolTok, 200)
+
+	// 12. Пагинация истории (заодно проверка лимита частоты сообщений:
+	// у Алисы уже 1 отправленное сообщение, у Бориса — 1; лимит 30/10с).
+	for i := 0; i < 29; i++ {
+		e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", generalID), map[string]any{"content": fmt.Sprintf("алиса %d", i)}, aliceTok, 201)
+	}
+	e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", generalID), map[string]any{"content": "ещё"}, aliceTok, 429)
+	for i := 0; i < 29; i++ {
+		e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", generalID), map[string]any{"content": fmt.Sprintf("борис %d", i)}, bobTok, 201)
+	}
+	page := e.doList("GET", fmt.Sprintf("/api/channels/%d/messages?limit=50", generalID), aliceTok, 200)
+	if len(page) != 50 {
+		t.Fatalf("страница должна содержать 50 сообщений, получено %d", len(page))
+	}
+	firstID := int64(page[0]["id"].(float64))
+	older := e.doList("GET", fmt.Sprintf("/api/channels/%d/messages?limit=50&before=%.0f", generalID, page[0]["id"]), aliceTok, 200)
+	if len(older) == 0 {
+		t.Fatal("вторая страница не должна быть пустой")
+	}
+	if int64(older[len(older)-1]["id"].(float64)) >= firstID {
+		t.Fatal("пагинация должна возвращать более ранние сообщения")
+	}
+
+	// 13. Профиль: смена ника, пароля, аватар.
+	e.doJSON("PATCH", "/api/me", map[string]any{"username": "Борис2"}, bobTok, 200)
+	expectEvent(t, aliceWS, "user.updated")
+	e.doJSON("POST", "/api/me/password", map[string]any{
+		"current_password": "неверный", "new_password": "новый-пароль-1",
+	}, bobTok, 403)
+	e.doJSON("POST", "/api/me/password", map[string]any{
+		"current_password": "пароль-12345", "new_password": "новый-пароль-1",
+	}, bobTok, 200)
+	e.doJSON("POST", "/api/auth/login", map[string]any{"username": "Борис2", "password": "пароль-12345"}, "", 401)
+	e.doJSON("POST", "/api/auth/login", map[string]any{"username": "Борис2", "password": "новый-пароль-1"}, "", 200)
+
+	// Аватар: PNG 400×200 → сервер обрезает до 256×256.
+	var imgBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 400, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 400; x++ {
+			img.Set(x, y, color.RGBA{uint8(x % 256), uint8(y % 256), 128, 255})
+		}
+	}
+	if err := png.Encode(&imgBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("avatar", "ava.png")
+	fw.Write(imgBuf.Bytes())
+	mw.Close()
+	req, _ := http.NewRequest("POST", e.http.URL+"/api/me/avatar", &mp)
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("загрузка аватара: %v, статус %d", err, resp.StatusCode)
+	}
+	var avaOut map[string]any
+	json.NewDecoder(resp.Body).Decode(&avaOut)
+	resp.Body.Close()
+	avaURL := avaOut["avatar_url"].(string)
+	if avaURL == "" {
+		t.Fatal("avatar_url пуст")
+	}
+	aresp, err := http.Get(e.http.URL + avaURL)
+	if err != nil || aresp.StatusCode != 200 {
+		t.Fatalf("аватар не отдаётся: %v", err)
+	}
+	acfg, _, err := image.DecodeConfig(aresp.Body)
+	aresp.Body.Close()
+	if err != nil || acfg.Width != 256 || acfg.Height != 256 {
+		t.Fatalf("аватар должен быть 256×256: %v %+v", err, acfg)
+	}
+
+	// 14. 152-ФЗ: экспорт и удаление аккаунта.
+	export := e.doJSON("GET", "/api/me/export", nil, carolTok, 200)
+	if export["user"] == nil || export["messages"] == nil {
+		t.Fatal("экспорт должен содержать пользователя и сообщения")
+	}
+	// Перед удалением аккаунта Вера должна избавиться от своего сервера.
+	e.doJSON("DELETE", fmt.Sprintf("/api/guilds/%d", otherID), nil, carolTok, 200)
+	e.doJSON("DELETE", "/api/me", nil, carolTok, 200)
+	e.doJSON("POST", "/api/auth/login", map[string]any{"username": "Вера", "password": "пароль-12345"}, "", 401)
+	// Сообщения удалённого пользователя обезличены.
+	page = e.doList("GET", fmt.Sprintf("/api/channels/%d/messages?limit=100", chID), aliceTok, 200)
+	found := false
+	for _, m := range page {
+		author := m["author"].(map[string]any)
+		if int64(author["id"].(float64)) == carolID {
+			found = true
+			if author["username"] != "Удалённый аккаунт" {
+				t.Fatalf("автор должен быть обезличен: %v", author)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("сообщения удалённого пользователя должны остаться (обезличенными)")
+	}
+	// Владелец не может удалить аккаунт, пока владеет сервером.
+	e.doJSON("DELETE", "/api/me", nil, aliceTok, 409)
+
+	// 15. Удаление канала и защита единственного канала.
+	e.doJSON("DELETE", fmt.Sprintf("/api/channels/%d", chID), nil, aliceTok, 200)
+	ev = expectEvent(t, bobWS, "channel.deleted")
+	if int64(dataOf(ev)["channel_id"].(float64)) != chID {
+		t.Fatal("событие удаления канала неверно")
+	}
+	e.doJSON("DELETE", fmt.Sprintf("/api/channels/%d", generalID), nil, aliceTok, 409)
+
+	// 16. Удаление сервера: участники получают событие.
+	e.doJSON("DELETE", fmt.Sprintf("/api/guilds/%d", gid), nil, bobTok, 403) // не владелец
+	e.doJSON("DELETE", fmt.Sprintf("/api/guilds/%d", gid), nil, aliceTok, 200)
+	expectEvent(t, bobWS, "guild.deleted")
+
+	// 17. WS с неверным токеном отклоняется.
+	url := "ws" + strings.TrimPrefix(e.http.URL, "http") + "/api/ws?token=мусор"
+	_, hresp, err := websocket.DefaultDialer.Dial(url, nil)
+	if err == nil {
+		t.Fatal("WS с неверным токеном должен отклоняться")
+	}
+	if hresp == nil || hresp.StatusCode != 401 {
+		t.Fatalf("ожидался статус 401, получен: %v", hresp)
+	}
+}

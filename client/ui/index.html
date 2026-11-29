@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raut — чат для своих</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234a7dff'/%3E%3Ctext x='16' y='23' font-size='18' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'%3ER%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+<div id="app">
+  <div id="auth-view" class="hidden"></div>
+  <div id="main-view" class="hidden">
+    <nav id="guild-rail" aria-label="Серверы"></nav>
+    <aside id="sidebar">
+      <header id="guild-header"></header>
+      <div id="channel-list"></div>
+      <div id="user-panel"></div>
+    </aside>
+    <main id="chat">
+      <header id="chat-header"></header>
+      <div id="conn-banner" class="hidden"></div>
+      <div id="messages"></div>
+      <div id="typing"></div>
+      <div id="composer-wrap"></div>
+    </main>
+    <aside id="members" aria-label="Участники"></aside>
+  </div>
+</div>
+<div id="modal-root"></div>
+<div id="toast-root"></div>
+<script src="/api.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

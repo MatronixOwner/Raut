@@ -1,0 +1,26 @@
+# Артефакты сборки (бинарники не храним в git)
+dist/
+*.exe
+*.exe.sha256
+
+# Данные работающего сервера
+*.db
+*.db-wal
+*.db-shm
+raut.log
+/data/
+/avatars/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Редакторы и ОС
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Локальный инструментарий
+/.toolchain/
