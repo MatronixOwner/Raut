@@ -129,7 +129,7 @@ function openModal(title, bodyHTML, opts = {}) {
   const overlay = el(`
     <div class="modal-overlay">
       <div class="modal ${opts.wide ? 'wide' : ''}">
-        <div class="modal-head"><h3>${esc(title)}</h3><button class="modal-x" title="Закрыть">✕</button></div>
+        <div class="modal-head"><h3>${esc(title)}</h3><button class="modal-x" title="Закрыть">${icon('x', 16)}</button></div>
         <div class="modal-body">${bodyHTML}</div>
       </div>
     </div>`);
@@ -168,9 +168,9 @@ function renderAuth(mode) {
   const reg = mode === 'register';
   v.innerHTML = `
     <div class="auth-card">
-      <div class="auth-logo"><img class="auth-icon" src="/icon.png" alt=""><h1>Раут</h1></div>
-      <p class="auth-sub">Чат для своих — как приём гостей: только приглашённые, и всё остаётся дома.
-      Работает без интернета, прямо на вашем компьютере.</p>
+      <div class="auth-logo"><img class="auth-icon" src="/icon.png" alt=""><h1>Raut</h1></div>
+      <p class="auth-sub">Чат для своих. Работает локально, без интернета —
+      данные остаются на вашем компьютере.</p>
       <div class="auth-tabs">
         <button data-tab="login" class="${reg ? '' : 'active'}">Вход</button>
         <button data-tab="register" class="${reg ? 'active' : ''}">Регистрация</button>
@@ -274,8 +274,8 @@ function renderRail() {
       ${S.unreadGuilds.has(g.id) ? '<span class="dot"></span>' : ''}
     </button>`;
   }
-  html += '<button class="guild-tab action" data-action="new-guild" title="Создать сервер">＋ сервер</button>';
-  html += '<button class="guild-tab action" data-action="join-guild" title="Присоединиться по приглашению">по приглашению</button>';
+  html += '<button class="guild-tab action" data-action="new-guild" title="Создать сервер">' + icon('plus', 15) + ' сервер</button>';
+  html += '<button class="guild-tab action" data-action="join-guild" title="Присоединиться по приглашению">' + icon('arrow-right', 15) + ' по приглашению</button>';
   rail.innerHTML = html;
 }
 
@@ -285,7 +285,7 @@ function renderSidebar() {
   const header = $('#guild-header');
   const list = $('#channel-list');
   if (!S.detail) {
-    header.innerHTML = '<span class="g-name" style="color:var(--muted)">Раут</span>';
+    header.innerHTML = '<span class="g-name" style="color:var(--muted)">Raut</span>';
     list.innerHTML = '';
     return;
   }
@@ -296,18 +296,18 @@ function renderSidebar() {
   header.innerHTML = `
     <span class="g-name" title="${esc(g.name)}">${esc(g.name)}</span>
     <div class="g-actions">
-      <button class="icon-btn" data-action="invite" title="Пригласить на сервер">🔗 пригласить</button>
-      ${canSettings ? '<button class="icon-btn" data-action="settings" title="Настройки сервера">⚙️ настройки</button>' : ''}
+      <button class="icon-btn" data-action="invite" title="Пригласить на сервер">${icon('link', 15)} пригласить</button>
+      ${canSettings ? '<button class="icon-btn" data-action="settings" title="Настройки сервера">' + icon('settings', 15) + ' настройки</button>' : ''}
     </div>`;
   let html = `<div class="ch-section"><span>Каналы</span>
-    ${canManage ? '<button data-action="new-channel" title="Создать канал">+</button>' : ''}</div>`;
+    ${canManage ? '<button data-action="new-channel" title="Создать канал">' + icon('plus', 15) + '</button>' : ''}</div>`;
   for (const c of S.detail.channels) {
     html += `
       <div class="channel ${c.id === S.channelId ? 'active' : ''}" data-channel="${c.id}">
-        <span class="hash">§</span>
+        <span class="hash">${icon('hash', 16)}</span>
         <span class="ch-name">${esc(c.name)}</span>
         ${S.unreadChannels.has(c.id) ? '<span class="unread-dot"></span>' : ''}
-        ${canManage ? `<button class="ch-edit" data-edit-channel="${c.id}" title="Переименовать канал">✏️</button>` : ''}
+        ${canManage ? `<button class="ch-edit" data-edit-channel="${c.id}" title="Переименовать канал">${icon('edit', 14)}</button>` : ''}
       </div>`;
   }
   list.innerHTML = html;
@@ -322,8 +322,8 @@ function renderUserPanel() {
       <div class="u-name">${esc(S.me.username)}</div>
       <div class="u-status">в сети</div>
     </div>
-    <button class="icon-btn" data-action="profile" title="Профиль и настройки">⚙️</button>
-    <button class="icon-btn" data-action="logout" title="Выйти">⏻</button>`;
+    <button class="icon-btn" data-action="profile" title="Профиль и настройки">${icon('settings', 16)}</button>
+    <button class="icon-btn" data-action="logout" title="Выйти">${icon('log-out', 16)}</button>`;
 }
 
 /* ---------- Рендер: чат ---------- */
@@ -339,12 +339,12 @@ function renderChatHeader() {
   if (!c) { h.innerHTML = ''; return; }
   const canManage = hasPerm(PERMS.MANAGE_CHANNELS);
   const n = S.detail ? S.detail.members.length : 0;
-  h.innerHTML = `<span class="hash">§</span><span class="chat-title">${esc(c.name)}</span>
+  h.innerHTML = `<span class="hash">${icon('hash', 18)}</span><span class="chat-title">${esc(c.name)}</span>
     <span class="chat-sub">канал сервера «${esc(S.detail.guild.name)}»</span>
     <span class="spacer"></span>
-    <button class="members-toggle ${S.membersOpen ? 'on' : ''}" data-action="toggle-members" title="Показать или скрыть участников">👥 Участники · ${n}</button>
-    ${canManage ? `<button class="icon-btn" data-action="rename-channel" title="Переименовать канал">✏️</button>
-    <button class="icon-btn" data-action="delete-channel" title="Удалить канал">🗑</button>` : ''}`;
+    <button class="members-toggle ${S.membersOpen ? 'on' : ''}" data-action="toggle-members" title="Показать или скрыть участников">${icon('users', 16)} Участники · ${n}</button>
+    ${canManage ? `<button class="icon-btn" data-action="rename-channel" title="Переименовать канал">${icon('edit', 16)}</button>
+    <button class="icon-btn" data-action="delete-channel" title="Удалить канал">${icon('trash', 16)}</button>` : ''}`;
 }
 
 function renderEmptyChat() {
@@ -359,17 +359,17 @@ function renderEmptyChat() {
   if (S.guilds.length === 0) {
     box.innerHTML = `
       <div class="empty-state">
-        <div class="big">❦</div>
-        <h2>Добро пожаловать на раут!</h2>
-        <p>Создайте свой сервер — или примите приглашение.<br>
+        <div class="big">${icon('message', 44)}</div>
+        <h2>Добро пожаловать в Raut</h2>
+        <p>Создайте свой сервер или примите приглашение.<br>
         Всё работает локально: данные не покидают ваш компьютер.</p>
         <div style="display:flex;gap:10px">
-          <button class="btn" data-action="new-guild">Создать сервер</button>
-          <button class="btn secondary" data-action="join-guild">Ввести приглашение</button>
+          <button class="btn" data-action="new-guild">${icon('plus', 16)} Создать сервер</button>
+          <button class="btn secondary" data-action="join-guild">${icon('arrow-right', 16)} Ввести приглашение</button>
         </div>
       </div>`;
   } else {
-    box.innerHTML = `<div class="empty-state"><div class="big">§</div><h2>Выберите канал</h2><p>Слева — список каналов вашего сервера.</p></div>`;
+    box.innerHTML = `<div class="empty-state"><div class="big">${icon('hash', 44)}</div><h2>Выберите канал</h2><p>Слева — список каналов вашего сервера.</p></div>`;
   }
 }
 
@@ -390,7 +390,7 @@ function messageHTML(m) {
         </div>
         <div class="msg-text">${esc(m.content)}</div>
       </div>
-      ${canDel ? '<button class="msg-del" title="Удалить сообщение">🗑</button>' : ''}
+      ${canDel ? '<button class="msg-del" title="Удалить сообщение">' + icon('trash', 14) + '</button>' : ''}
     </div>`;
 }
 
@@ -410,7 +410,7 @@ function renderMessages() {
     html += messageHTML(m);
   }
   if (S.messages.length === 0) {
-    html += `<div class="empty-state"><div class="big">❦</div><h2>Начало канала «${esc(activeChannel().name)}»</h2><p>Напишите первое сообщение!</p></div>`;
+    html += `<div class="empty-state"><div class="big">${icon('message', 44)}</div><h2>Начало канала «${esc(activeChannel().name)}»</h2><p>Напишите первое сообщение!</p></div>`;
   }
   box.innerHTML = html;
   box.scrollTop = prevTop;
@@ -441,7 +441,7 @@ function renderComposer() {
   if (!c) { wrap.innerHTML = ''; return; }
   const me = myMember();
   if (me && me.muted_until > Date.now()) {
-    wrap.innerHTML = `<div class="mute-note">🔇 Вы в муте до ${fmtDateTime(me.muted_until)}. Отправка сообщений недоступна.</div>`;
+    wrap.innerHTML = `<div class="mute-note">${icon('mic-off', 16)} Вы в муте до ${fmtDateTime(me.muted_until)}. Отправка сообщений недоступна.</div>`;
     return;
   }
   if (!hasPerm(PERMS.SEND)) {
@@ -457,7 +457,7 @@ function renderComposer() {
     <div class="composer-card">
       <textarea id="composer" rows="1" maxlength="2000" placeholder="Написать в «${esc(c.name)}»…"></textarea>
       <div class="composer-side">
-        <button class="btn send" id="send-btn" title="Отправить сообщение">Отправить</button>
+        <button class="btn send" id="send-btn" title="Отправить сообщение">${icon('send', 15)} Отправить</button>
         <span class="composer-hint">Enter — отправить<br>Shift+Enter — новая строка</span>
       </div>
     </div>`;
@@ -506,12 +506,12 @@ function renderMembers() {
       <div class="member ${m.online ? '' : 'offline'}" data-user="${m.user.id}">
         <div class="av-wrap">${avatarHTML(m.user, 32)}${m.online ? '<span class="online-dot"></span>' : ''}</div>
         <span class="m-name" style="color:${esc(roleColorFor(m.user.id))}">${esc(m.user.username)}</span>
-        ${muted ? '<span class="m-badge" title="В муте">🔇</span>' : ''}
-        ${owner ? '<span class="m-badge" title="Владелец сервера">👑</span>' : ''}
+        ${muted ? '<span class="m-badge" title="В муте">' + icon('mic-off', 14) + '</span>' : ''}
+        ${owner ? '<span class="m-badge owner" title="Владелец сервера">' + icon('crown', 14) + '</span>' : ''}
       </div>`;
   };
   let html = `<div class="drawer-head"><h3>Участники</h3>
-    <button class="modal-x" data-action="toggle-members" title="Скрыть панель">✕</button></div>`;
+    <button class="modal-x" data-action="toggle-members" title="Скрыть панель">${icon('x', 16)}</button></div>`;
   html += `<div class="m-section">В сети — ${online.length}</div>` + online.map(row).join('');
   if (offline.length) html += `<div class="m-section">Не в сети — ${offline.length}</div>` + offline.map(row).join('');
   box.innerHTML = html;
@@ -987,7 +987,7 @@ function memberModal(uid) {
   let actions = '';
   if (uid !== S.me.id) {
     actions += `<div class="mod-actions" style="margin-bottom:4px">
-      <button class="btn small" data-x="call" ${m.online ? '' : 'disabled title="Собеседник не в сети"'}>📞 Позвонить</button>
+      <button class="btn small" data-x="call" ${m.online ? '' : 'disabled title="Собеседник не в сети"'}>${icon('phone', 15)} Позвонить</button>
     </div>`;
   }
   if (moderatable) {
@@ -1025,8 +1025,8 @@ function memberModal(uid) {
     <div class="member-card-head">
       ${avatarHTML(u, 80)}
       <div>
-        <div class="mc-name" style="color:${esc(roleColorFor(uid))}">${esc(u.username)} ${owner ? '👑' : ''} ${muted ? '🔇' : ''}</div>
-        <div class="mc-sub">${m.online ? '🟢 в сети' : '⚪ не в сети'} · на сервере с ${fmtDate(m.joined_at)}</div>
+        <div class="mc-name" style="color:${esc(roleColorFor(uid))}">${esc(u.username)} ${owner ? icon('crown', 18) : ''} ${muted ? icon('mic-off', 16) : ''}</div>
+        <div class="mc-sub"><span class="pres-dot ${m.online ? 'on' : ''}"></span> ${m.online ? 'в сети' : 'не в сети'} · на сервере с ${fmtDate(m.joined_at)}</div>
         <div class="chips">${roleChips || '<span class="chip">Участник</span>'}</div>
       </div>
     </div>

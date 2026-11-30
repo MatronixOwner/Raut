@@ -223,17 +223,17 @@ function renderCall() {
   const name = esc(call.peerName);
   if (call.state === 'incoming') {
     root.innerHTML = `<div class="call-bar incoming">
-      <div class="call-info"><span class="call-ico">📞</span> Входящий звонок · <b>${name}</b></div>
+      <div class="call-info"><span class="call-ico">${icon('phone', 18)}</span> Входящий звонок · <b>${name}</b></div>
       <div class="call-actions">
-        <button class="btn small" id="call-accept">Принять</button>
-        <button class="btn small danger" id="call-decline">Отклонить</button>
+        <button class="btn small" id="call-accept">${icon('phone', 15)} Принять</button>
+        <button class="btn small danger" id="call-decline">${icon('phone-off', 15)} Отклонить</button>
       </div></div>`;
     document.getElementById('call-accept').onclick = acceptCall;
     document.getElementById('call-decline').onclick = declineCall;
   } else if (call.state === 'outgoing') {
     root.innerHTML = `<div class="call-bar">
-      <div class="call-info"><span class="call-ico">📞</span> Звоним · <b>${name}</b>…</div>
-      <div class="call-actions"><button class="btn small danger" id="call-cancel">Отменить</button></div></div>`;
+      <div class="call-info"><span class="call-ico">${icon('phone', 18)}</span> Звоним · <b>${name}</b>…</div>
+      <div class="call-actions"><button class="btn small danger" id="call-cancel">${icon('phone-off', 15)} Отменить</button></div></div>`;
     document.getElementById('call-cancel').onclick = () => endCall(true);
   } else {
     let dur = 'соединение…';
@@ -242,10 +242,10 @@ function renderCall() {
       dur = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
     }
     root.innerHTML = `<div class="call-bar active">
-      <div class="call-info"><span class="call-ico">📞</span> <b>${name}</b> · ${dur}${call.muted ? ' · 🔇 вы' : ''}</div>
+      <div class="call-info"><span class="call-ico">${icon('phone', 18)}</span> <b>${name}</b> · ${dur}${call.muted ? ' · ' + icon('mic-off', 14) + ' вы' : ''}</div>
       <div class="call-actions">
-        <button class="btn small secondary" id="call-mute">${call.muted ? 'Включить микрофон' : 'Выключить микрофон'}</button>
-        <button class="btn small danger" id="call-hangup">Завершить</button>
+        <button class="btn small secondary" id="call-mute">${call.muted ? icon('mic', 15) + ' Включить микрофон' : icon('mic-off', 15) + ' Выключить микрофон'}</button>
+        <button class="btn small danger" id="call-hangup">${icon('phone-off', 15)} Завершить</button>
       </div></div>`;
     document.getElementById('call-mute').onclick = toggleMute;
     document.getElementById('call-hangup').onclick = () => endCall(true);
