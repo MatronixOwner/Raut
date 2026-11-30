@@ -7,8 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/url"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -105,16 +103,31 @@ CREATE TABLE IF NOT EXISTS bans (
 `
 
 // OpenStore открывает (или создаёт) базу SQLite в файле path.
+//
+// Путь передаётся драйверу как обычный путь к файлу, БЕЗ «file:»-URI:
+// на Windows URI вида file://C:/… SQLite трактует как сетевой путь (UNC),
+// из-за чего база не открывалась («The network path was not found»).
+// Обычный путь одинаково корректно работает и в Windows, и в Linux/macOS.
 func OpenStore(path string) (*Store, error) {
-	u := &url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
-	dsn := u.String() + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sql.Open("sqlite3", path)
 	if err != nil {
 		return nil, fmt.Errorf("открытие базы: %w", err)
 	}
 	// Для MVP достаточно одного соединения: SQLite сериализует доступ,
-	// а нагрузка чата невелика. Это полностью исключает SQLITE_BUSY.
+	// а нагрузка чата невелика. Это полностью исключает SQLITE_BUSY и
+	// гарантирует, что настройки ниже действуют для всего времени работы.
 	db.SetMaxOpenConns(1)
+	for _, pragma := range []string{
+		"PRAGMA busy_timeout=5000",
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA foreign_keys=ON",
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("настройка базы (%s): %w", pragma, err)
+		}
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("создание схемы: %w", err)

@@ -5,8 +5,55 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 )
+
+// TestOpenStorePlainPath — регрессия бага Windows: база должна открываться
+// по обычному пути к файлу (в т.ч. с пробелами), а не через «file:»-URI,
+// который на Windows превращался в сетевой путь (UNC).
+func TestOpenStorePlainPath(t *testing.T) {
+	dir := t.TempDir()
+	// Пробелы в пути — частый случай на Windows (C:\Users\Имя Фамилия\...).
+	path := filepath.Join(dir, "папка с пробелами", "raut.db")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	st, err := OpenStore(path)
+	if err != nil {
+		t.Fatalf("открытие базы по обычному пути: %v", err)
+	}
+	defer st.Close()
+
+	var mode string
+	if err := st.db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
+		t.Fatal(err)
+	}
+	if mode != "wal" {
+		t.Errorf("journal_mode = %q, ожидался wal", mode)
+	}
+	var fk int
+	if err := st.db.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil {
+		t.Fatal(err)
+	}
+	if fk != 1 {
+		t.Errorf("foreign_keys = %d, ожидался 1", fk)
+	}
+
+	// База действительно работает: создаём пользователя и гильдию.
+	u, err := st.CreateUser("ТестПути", "хеш", "1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := st.CreateGuild("Сервер", u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GuildByID(g.ID); err != nil {
+		t.Fatalf("чтение из базы не работает: %v", err)
+	}
+}
 
 func TestPasswordHashRoundtrip(t *testing.T) {
 	h, err := hashPassword("секретный-пароль")
