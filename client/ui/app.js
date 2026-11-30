@@ -711,22 +711,40 @@ async function inviteModal() {
       <div class="invite-link"><code id="inv-link">${esc(link)}</code>
         <button class="btn small" data-x="copy">Скопировать</button></div>
       <p class="modal-text" style="font-size:13px">Код приглашения: <b style="color:var(--text)">${esc(inv.code)}</b></p>
+      <div id="inv-lan"></div>
       <div class="modal-actions"><button class="btn secondary" data-x="close">Закрыть</button></div>`, {
       onMount(ov) {
         ov.querySelector('[data-x=close]').onclick = closeModal;
-        ov.querySelector('[data-x=copy]').onclick = async () => {
+        const copyText = async (text, codeEl) => {
           try {
-            await navigator.clipboard.writeText(link);
+            await navigator.clipboard.writeText(text);
             toast('Ссылка скопирована', 'ok');
           } catch (e) {
             const range = document.createRange();
-            range.selectNodeContents(ov.querySelector('#inv-link'));
+            range.selectNodeContents(codeEl);
             const sel = window.getSelection();
             sel.removeAllRanges();
             sel.addRange(range);
             toast('Выделите и скопируйте ссылку вручную (Ctrl+C)');
           }
         };
+        ov.querySelector('[data-x=copy]').onclick = () => copyText(link, ov.querySelector('#inv-link'));
+        // Ссылки для друзей в локальной сети — по HTTPS, чтобы работали звонки.
+        fetch('/api/health').then((r) => r.json()).then((info) => {
+          const box = ov.querySelector('#inv-lan');
+          if (!box || !info.https_port || !info.lan_ips || !info.lan_ips.length) return;
+          let html = '<div class="section-title">Для друзей в вашей сети (со звонками)</div>';
+          info.lan_ips.forEach((ip, i) => {
+            const lanLink = `https://${ip}:${info.https_port}${inv.path}`;
+            html += `<div class="invite-link"><code id="inv-lan-${i}">${esc(lanLink)}</code>
+              <button class="btn small" data-lan="${i}">Скопировать</button></div>`;
+          });
+          html += '<p class="modal-text" style="font-size:12px">При первом открытии браузер предупредит о самоподписанном сертификате — нажмите «Дополнительно» → «Перейти». Это нормально для домашнего сервера.</p>';
+          box.innerHTML = html;
+          box.querySelectorAll('[data-lan]').forEach((b) => {
+            b.onclick = () => copyText(box.querySelector('#inv-lan-' + b.dataset.lan).textContent, box.querySelector('#inv-lan-' + b.dataset.lan));
+          });
+        }).catch(() => {});
       },
     });
   } catch (e) { toast(e.message, 'error'); }
@@ -967,6 +985,11 @@ function memberModal(uid) {
   }).join('');
 
   let actions = '';
+  if (uid !== S.me.id) {
+    actions += `<div class="mod-actions" style="margin-bottom:4px">
+      <button class="btn small" data-x="call" ${m.online ? '' : 'disabled title="Собеседник не в сети"'}>📞 Позвонить</button>
+    </div>`;
+  }
   if (moderatable) {
     if (hasPerm(PERMS.MANAGE_ROLES)) {
       const checks = S.detail.roles.filter((r) => !r.is_default).map((r) => {
@@ -1009,6 +1032,8 @@ function memberModal(uid) {
     </div>
     ${actions || (owner ? '<p class="modal-text">Это владелец сервера.</p>' : '')}`, {
     onMount(ov) {
+      const callBtn = ov.querySelector('[data-x=call]');
+      if (callBtn) callBtn.onclick = () => { closeModal(); if (window.RautCall) window.RautCall.start(uid); };
       const saveRoles = ov.querySelector('[data-x=save-roles]');
       if (saveRoles) saveRoles.onclick = async () => {
         const ids = [];
@@ -1296,6 +1321,7 @@ function handleEvent(ev) {
         const m = memberById(d.user_id);
         if (m) { m.online = d.online; renderMembers(); }
       }
+      if (window.RautCall) window.RautCall.onPresence(d);
       break;
     }
     case 'user.updated': {
@@ -1319,6 +1345,10 @@ function handleEvent(ev) {
       if (!map) { map = new Map(); S.typing.set(d.channel_id, map); }
       map.set(d.user_id, Date.now() + 5000);
       if (d.channel_id === S.channelId) renderTyping();
+      break;
+    }
+    case 'call': {
+      if (window.RautCall) window.RautCall.handleEvent(d);
       break;
     }
     case 'role.created':

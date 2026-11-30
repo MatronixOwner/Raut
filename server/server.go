@@ -15,10 +15,12 @@ import (
 
 // Config — параметры сервера.
 type Config struct {
-	DataDir string // каталог данных (база, аватары)
-	UI      fs.FS  // встроенный веб-интерфейс (может быть nil)
-	Logger  *log.Logger
-	Version string
+	DataDir   string // каталог данных (база, аватары)
+	UI        fs.FS  // встроенный веб-интерфейс (может быть nil)
+	Logger    *log.Logger
+	Version   string
+	HTTPSPort int      // защищённый порт для звонков в LAN (0 — выключен)
+	LANIPs    []string // адреса в локальной сети (для ссылок-приглашений)
 }
 
 // Server — HTTP + WebSocket сервер Raut.
@@ -259,7 +261,10 @@ func clientIP(r *http.Request) string {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"app": "raut", "version": s.cfg.Version, "ok": true, "time": nowMs()})
+	writeJSON(w, 200, map[string]any{
+		"app": "raut", "version": s.cfg.Version, "ok": true, "time": nowMs(),
+		"https_port": s.cfg.HTTPSPort, "lan_ips": s.cfg.LANIPs,
+	})
 }
 
 // systemMessage публикует системное сообщение в первый канал гильдии.

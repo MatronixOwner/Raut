@@ -6,7 +6,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,7 +30,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 func main() {
 	var (
@@ -91,27 +93,63 @@ func main() {
 	addr := fmt.Sprintf("%s:%d", *host, *port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		// Возможно, Raut уже запущен (двойной клик по ярлыку) — откроем его.
+		// Порт занят. Возможно, Raut уже запущен (двойной клик по ярлыку).
 		local := fmt.Sprintf("http://127.0.0.1:%d", *port)
-		if existingRaut(local) {
-			logger.Printf("Raut уже запущен, открываю %s", local)
-			if !*noBrowser {
-				stop := make(chan os.Signal, 1)
-				signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-				// Отдельный профиль WebView2: основной занят первым экземпляром.
-				profile := filepath.Join(dir, fmt.Sprintf("webview-%d", os.Getpid()))
-				if !runDesktopWindow(local, profile, logger, stop) {
-					_ = openBrowser(local)
+		if ok, oldVer := existingInfo(local); ok {
+			if oldVer == version {
+				// Та же версия — просто откроем ещё одно окно к этому серверу.
+				logger.Printf("Raut уже запущен, открываю %s", local)
+				if !*noBrowser {
+					stop := make(chan os.Signal, 1)
+					signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+					// Отдельный профиль WebView2: основной занят первым экземпляром.
+					profile := filepath.Join(dir, fmt.Sprintf("webview-%d", os.Getpid()))
+					if !runDesktopWindow(local, profile, logger, stop) {
+						_ = openBrowser(local)
+					}
+				}
+				return
+			}
+			// Иначе это СТАРАЯ версия, работающая в фоне (без окна). Именно она
+			// отдаёт устаревший интерфейс. Заменяем её собой, чтобы пользователь
+			// увидел актуальное приложение, а не прошлую сборку.
+			logger.Printf("Обнаружен старый Raut %s — заменяю на %s", oldVer, version)
+			replaceOldRaut(logger)
+			for i := 0; i < 40; i++ {
+				time.Sleep(250 * time.Millisecond)
+				ln, err = net.Listen("tcp", addr)
+				if err == nil {
+					break
 				}
 			}
-			return
+			if err != nil {
+				fatal(fmt.Sprintf("Не удалось заменить старый Raut (%s).\nЗакройте процесс raut.exe в Диспетчере задач (Ctrl+Shift+Esc) и запустите снова.\n\n%s", oldVer, err.Error()))
+			}
+			logger.Printf("Старый Raut остановлен, порт %d свободен", *port)
+		} else {
+			fatal(fmt.Sprintf("Не удалось занять порт %d.\nВозможно, порт занят другой программой.\nЗапустите с другим портом: raut.exe --port 8331\n\n%s", *port, err.Error()))
 		}
-		fatal(fmt.Sprintf("Не удалось занять порт %d.\nВозможно, порт занят другой программой.\nЗапустите с другим портом: raut.exe --port 8331\n\n%s", *port, err.Error()))
 	}
 
-	srv, err := server.New(server.Config{DataDir: dir, UI: ui, Logger: logger, Version: version})
+	// Защищённый порт (на 1 больше основного) — для звонков с других устройств
+	// LAN: микрофон доступен только в защищённом контексте (https/localhost).
+	ips := lanIPs()
+	httpsPort := *port + 1
+	httpsLn, httpsErr := net.Listen("tcp", fmt.Sprintf("%s:%d", *host, httpsPort))
+	if httpsErr != nil {
+		logger.Printf("HTTPS-порт %d недоступен (%v): звонки будут работать только на этом компьютере", httpsPort, httpsErr)
+		httpsPort = 0
+	}
+
+	srv, err := server.New(server.Config{
+		DataDir: dir, UI: ui, Logger: logger, Version: version,
+		HTTPSPort: httpsPort, LANIPs: ips,
+	})
 	if err != nil {
 		ln.Close()
+		if httpsLn != nil {
+			httpsLn.Close()
+		}
 		fatal("Не удалось открыть базу данных:\n" + filepath.Join(dir, "raut.db") + "\n" + err.Error())
 	}
 	defer srv.Close()
@@ -127,11 +165,35 @@ func main() {
 		}
 	}()
 
+	var httpsServer *http.Server
+	if httpsLn != nil {
+		cert, certErr := ensureCert(dir, ips, logger)
+		if certErr != nil {
+			logger.Printf("Не удалось создать сертификат HTTPS: %v", certErr)
+			httpsLn.Close()
+		} else {
+			tlsLn := tls.NewListener(httpsLn, &tls.Config{Certificates: []tls.Certificate{cert}})
+			httpsServer = &http.Server{
+				Handler:           srv.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       120 * time.Second,
+			}
+			go func() {
+				if err := httpsServer.Serve(tlsLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					logger.Printf("HTTPS сервер остановлен: %v", err)
+				}
+			}()
+		}
+	}
+
 	local := fmt.Sprintf("http://127.0.0.1:%d", *port)
 	logger.Printf("Raut %s запущен. Данные: %s", version, dir)
 	logger.Printf("Адрес сервера: %s", local)
-	for _, ip := range lanIPs() {
+	for _, ip := range ips {
 		logger.Printf("Другие устройства в сети: http://%s:%d", ip, *port)
+		if httpsPort != 0 {
+			logger.Printf("Звонки с других устройств (защищённо): https://%s:%d", ip, httpsPort)
+		}
 	}
 
 	stop := make(chan os.Signal, 1)
@@ -154,6 +216,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(ctx)
+	if httpsServer != nil {
+		_ = httpsServer.Shutdown(ctx)
+	}
 	logger.Printf("Raut остановлен. До встречи!")
 }
 
@@ -178,16 +243,27 @@ func setupLogger(dir string) (*log.Logger, *os.File) {
 	return log.New(w, "", log.LstdFlags), f
 }
 
-// existingRaut проверяет, отвечает ли на порту уже запущенный Raut.
-func existingRaut(base string) bool {
+// existingInfo проверяет, отвечает ли на порту уже запущенный Raut,
+// и возвращает его версию (чтобы отличить старую сборку от текущей).
+func existingInfo(base string) (bool, string) {
 	client := &http.Client{Timeout: 1500 * time.Millisecond}
 	resp, err := client.Get(base + "/api/health")
 	if err != nil {
-		return false
+		return false, ""
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return resp.StatusCode == 200 && strings.Contains(string(body), `"raut"`)
+	if resp.StatusCode != 200 {
+		return false, ""
+	}
+	var h struct {
+		App     string `json:"app"`
+		Version string `json:"version"`
+	}
+	if json.Unmarshal(body, &h) != nil || h.App != "raut" {
+		return false, ""
+	}
+	return true, h.Version
 }
 
 // lanIPs — адреса IPv4 в локальной сети, по которым доступен сервер.

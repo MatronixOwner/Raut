@@ -497,3 +497,90 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("ожидался статус 401, получен: %v", hresp)
 	}
 }
+
+// wsCall шлёт сигнальное сообщение звонка.
+func wsCall(t *testing.T, conn *websocket.Conn, data map[string]any) {
+	t.Helper()
+	if err := conn.WriteJSON(map[string]any{"type": "call", "data": data}); err != nil {
+		t.Fatalf("отправка call: %v", err)
+	}
+}
+
+// TestCallSignaling проверяет ретрансляцию сигнализации WebRTC-звонка между
+// двумя участниками одного сервера и изоляцию от посторонних.
+func TestCallSignaling(t *testing.T) {
+	e := newTestEnv(t)
+	aTok, aID := e.register("Звонящий")
+	bTok, bID := e.register("Отвечающий")
+	cTok, cID := e.register("Посторонний")
+
+	g := e.doJSON("POST", "/api/guilds", map[string]any{"name": "Звонки"}, aTok, 201)
+	gid := int64(g["id"].(float64))
+	inv := e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/invites", gid), nil, aTok, 201)
+	e.doJSON("POST", "/api/invites/"+inv["code"].(string)+"/join", nil, bTok, 200)
+	// Посторонний — на своём отдельном сервере, общего с Звонящим нет.
+	e.doJSON("POST", "/api/guilds", map[string]any{"name": "Другой"}, cTok, 201)
+
+	aWS := e.wsConnect(aTok)
+	bWS := e.wsConnect(bTok)
+	cWS := e.wsConnect(cTok)
+
+	// Приглашение: Звонящий → Отвечающий.
+	wsCall(t, aWS, map[string]any{"action": "invite", "to": bID})
+	ev := expectEvent(t, bWS, "call")
+	d := dataOf(ev)
+	if d["action"] != "invite" || int64(d["from"].(float64)) != aID || d["from_name"] != "Звонящий" {
+		t.Fatalf("приглашение не доставлено верно: %v", d)
+	}
+
+	// Принятие: Отвечающий → Звонящий.
+	wsCall(t, bWS, map[string]any{"action": "accept", "to": aID})
+	ev = expectEvent(t, aWS, "call")
+	if dataOf(ev)["action"] != "accept" || int64(dataOf(ev)["from"].(float64)) != bID {
+		t.Fatalf("accept не доставлен: %v", dataOf(ev))
+	}
+
+	// SDP-оффер с полезной нагрузкой.
+	sdp := map[string]any{"type": "offer", "sdp": "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n"}
+	wsCall(t, aWS, map[string]any{"action": "offer", "to": bID, "sdp": sdp})
+	ev = expectEvent(t, bWS, "call")
+	d = dataOf(ev)
+	if d["action"] != "offer" || d["sdp"].(map[string]any)["type"] != "offer" {
+		t.Fatalf("offer не доставлен: %v", d)
+	}
+
+	// SDP-ответ.
+	wsCall(t, bWS, map[string]any{"action": "answer", "to": aID, "sdp": map[string]any{"type": "answer", "sdp": "v=0\r\n"}})
+	ev = expectEvent(t, aWS, "call")
+	if dataOf(ev)["action"] != "answer" {
+		t.Fatalf("answer не доставлен: %v", dataOf(ev))
+	}
+
+	// ICE-кандидат.
+	cand := map[string]any{"candidate": "candidate:1 1 udp 2122260223 192.168.1.10 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
+	wsCall(t, aWS, map[string]any{"action": "ice", "to": bID, "candidate": cand})
+	ev = expectEvent(t, bWS, "call")
+	if dataOf(ev)["action"] != "ice" || dataOf(ev)["candidate"].(map[string]any)["sdpMid"] != "0" {
+		t.Fatalf("ice не доставлен: %v", dataOf(ev))
+	}
+
+	// Посторонний не может звонить Звонящему (нет общего сервера): событие не дойдёт.
+	wsCall(t, cWS, map[string]any{"action": "invite", "to": aID})
+	// Завершение звонка.
+	wsCall(t, bWS, map[string]any{"action": "hangup", "to": aID})
+	ev = expectEvent(t, aWS, "call")
+	if dataOf(ev)["action"] != "hangup" || int64(dataOf(ev)["from"].(float64)) != bID {
+		t.Fatalf("hangup не доставлен: %v", dataOf(ev))
+	}
+	_ = cID
+
+	// Приглашение офлайн-пользователю → недоступен. Шлёт Отвечающий (у него
+	// ещё не было приглашений, чтобы не сработал лимит частоты).
+	dTok, dID := e.register("Офлайн")
+	e.doJSON("POST", "/api/invites/"+inv["code"].(string)+"/join", nil, dTok, 200)
+	wsCall(t, bWS, map[string]any{"action": "invite", "to": dID})
+	ev = expectEvent(t, bWS, "call")
+	if dataOf(ev)["action"] != "unavailable" || int64(dataOf(ev)["from"].(float64)) != dID {
+		t.Fatalf("ожидался unavailable для офлайн: %v", dataOf(ev))
+	}
+}

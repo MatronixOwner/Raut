@@ -502,6 +502,26 @@ a { color: var(--crimson-hi); }
 .toast.error { border-left-color: var(--err); }
 @keyframes toast-in { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
 
+/* ---------- Панель звонка ---------- */
+
+#call-audio { display: none; }
+#call-root { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 150; width: min(560px, 92vw); }
+.call-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  background: linear-gradient(160deg, #3a1c1c, #2a1616);
+  border: 1px solid var(--crimson); border-radius: 12px;
+  padding: 12px 16px; box-shadow: 0 16px 40px rgba(0, 0, 0, .55);
+  animation: toast-in .16s ease-out;
+}
+.call-bar.incoming { border-color: var(--gold); }
+.call-bar.active { border-color: var(--ok); }
+.call-info { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
+.call-info b { font-family: var(--serif); }
+.call-ico { font-size: 16px; }
+.call-bar.incoming .call-ico { animation: ring-wiggle .8s ease-in-out infinite; }
+@keyframes ring-wiggle { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-14deg); } 75% { transform: rotate(14deg); } }
+.call-actions { display: flex; gap: 8px; flex: none; }
+
 /* ---------- Небольшие экраны ---------- */
 
 @media (max-width: 900px) {

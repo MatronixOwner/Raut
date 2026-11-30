@@ -12,9 +12,10 @@ import (
 
 // Hub — реестр WebSocket-подключений и рассылка событий в реальном времени.
 type Hub struct {
-	mu     sync.Mutex
-	conns  map[int64]map[*wsClient]struct{} // userID → подключения
-	typing map[string]int64                 // "userID:channelID" → время последнего события
+	mu         sync.Mutex
+	conns      map[int64]map[*wsClient]struct{} // userID → подключения
+	typing     map[string]int64                 // "userID:channelID" → время последнего события
+	callInvite map[int64]int64                  // userID → время последнего приглашения к звонку
 }
 
 type wsClient struct {
@@ -26,8 +27,9 @@ type wsClient struct {
 
 func newHub() *Hub {
 	return &Hub{
-		conns:  make(map[int64]map[*wsClient]struct{}),
-		typing: make(map[string]int64),
+		conns:      make(map[int64]map[*wsClient]struct{}),
+		typing:     make(map[string]int64),
+		callInvite: make(map[int64]int64),
 	}
 }
 
@@ -139,6 +141,25 @@ func (h *Hub) allowTyping(userID, channelID int64) bool {
 	return true
 }
 
+// allowCallInvite ограничивает приглашения к звонку: не чаще одного в 3 секунды.
+func (h *Hub) allowCallInvite(userID int64) bool {
+	now := nowMs()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if last, ok := h.callInvite[userID]; ok && now-last < 3000 {
+		return false
+	}
+	h.callInvite[userID] = now
+	if len(h.callInvite) > 10000 {
+		for k, t := range h.callInvite {
+			if now-t > 60000 {
+				delete(h.callInvite, k)
+			}
+		}
+	}
+	return true
+}
+
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
@@ -217,7 +238,9 @@ func (s *Server) wsWritePump(conn *websocket.Conn, c *wsClient) {
 }
 
 func (s *Server) wsReadPump(conn *websocket.Conn, c *wsClient, u *User) {
-	conn.SetReadLimit(4096)
+	// SDP-описания WebRTC весят несколько килобайт, поэтому лимит больше,
+	// чем для обычных событий «печатает».
+	conn.SetReadLimit(64 * 1024)
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -228,30 +251,89 @@ func (s *Server) wsReadPump(conn *websocket.Conn, c *wsClient, u *User) {
 			return
 		}
 		var msg struct {
-			Type string `json:"type"`
-			Data struct {
-				ChannelID int64 `json:"channel_id"`
-			} `json:"data"`
+			Type string          `json:"type"`
+			Data json.RawMessage `json:"data"`
 		}
 		if json.Unmarshal(data, &msg) != nil {
 			continue
 		}
 		switch msg.Type {
 		case "typing":
-			chID := msg.Data.ChannelID
-			ch, err := s.db.ChannelByID(chID)
-			if err != nil {
-				continue
+			var d struct {
+				ChannelID int64 `json:"channel_id"`
 			}
-			if ok, _ := s.db.IsMember(ch.GuildID, u.ID); !ok {
-				continue
+			if json.Unmarshal(msg.Data, &d) == nil {
+				s.handleTyping(u, d.ChannelID)
 			}
-			if !s.hub.allowTyping(u.ID, chID) {
-				continue
-			}
-			s.broadcastGuild(ch.GuildID, Event{Type: "typing", Data: map[string]int64{
-				"guild_id": ch.GuildID, "channel_id": chID, "user_id": u.ID,
-			}})
+		case "call":
+			s.handleCallSignal(u, msg.Data)
 		}
 	}
+}
+
+func (s *Server) handleTyping(u *User, chID int64) {
+	ch, err := s.db.ChannelByID(chID)
+	if err != nil {
+		return
+	}
+	if ok, _ := s.db.IsMember(ch.GuildID, u.ID); !ok {
+		return
+	}
+	if !s.hub.allowTyping(u.ID, chID) {
+		return
+	}
+	s.broadcastGuild(ch.GuildID, Event{Type: "typing", Data: map[string]int64{
+		"guild_id": ch.GuildID, "channel_id": chID, "user_id": u.ID,
+	}})
+}
+
+// callActions — разрешённые сигнальные сообщения звонка (WebRTC).
+var callActions = map[string]bool{
+	"invite": true, "accept": true, "decline": true, "busy": true,
+	"offer": true, "answer": true, "ice": true, "hangup": true,
+}
+
+// handleCallSignal ретранслирует сигнализацию звонка между двумя участниками.
+// Сервер не разбирает SDP/ICE — только проверяет права и пересылает адресату.
+// Сам звук идёт напрямую между браузерами (WebRTC), через сервер не проходит.
+func (s *Server) handleCallSignal(u *User, raw json.RawMessage) {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return
+	}
+	action, _ := m["action"].(string)
+	toF, _ := m["to"].(float64)
+	to := int64(toF)
+	if to == 0 || to == u.ID || !callActions[action] {
+		return
+	}
+	// Звонить можно только тому, с кем делишь хотя бы один сервер.
+	if !s.shareGuild(u.ID, to) {
+		return
+	}
+	if action == "invite" {
+		if !s.hub.allowCallInvite(u.ID) {
+			return
+		}
+		if !s.hub.isOnline(to) {
+			s.hub.sendToUser(u.ID, Event{Type: "call", Data: map[string]any{
+				"action": "unavailable", "from": to,
+			}})
+			return
+		}
+	}
+	m["from"] = u.ID
+	m["from_name"] = u.Username
+	s.hub.sendToUser(to, Event{Type: "call", Data: m})
+}
+
+// shareGuild — есть ли у двух пользователей общий сервер.
+func (s *Server) shareGuild(a, b int64) bool {
+	ga, _ := s.db.GuildsForUser(a)
+	for _, g := range ga {
+		if ok, _ := s.db.IsMember(g.ID, b); ok {
+			return true
+		}
+	}
+	return false
 }
