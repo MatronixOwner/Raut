@@ -144,8 +144,16 @@ func (s *Server) routes() {
 func (s *Server) uiHandler() http.Handler {
 	fileServer := http.FileServerFS(s.cfg.UI)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Не даём окну/браузеру закэшировать интерфейс прошлой версии.
+		w.Header().Set("Cache-Control", "no-cache")
 		if r.URL.Path == "/" {
-			w.Header().Set("Cache-Control", "no-cache")
+			// Подставляем версию в ссылки на скрипты/стили (кэш-сброс при обновлении).
+			if data, err := fs.ReadFile(s.cfg.UI, "index.html"); err == nil {
+				html := strings.ReplaceAll(string(data), "__VER__", s.cfg.Version)
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write([]byte(html))
+				return
+			}
 		}
 		fileServer.ServeHTTP(w, r)
 	})
