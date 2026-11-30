@@ -674,27 +674,63 @@ function joinModal(prefill) {
       };
       const input = ov.querySelector('#j-code');
       const preview = ov.querySelector('#j-preview');
+      // Адреса, за которыми стоит ЭТОТ сервер: текущий хост + его LAN-IP.
+      const localAliases = ['127.0.0.1', 'localhost', '::1'];
+      let ownHosts = [location.hostname].concat(localAliases);
+      fetch('/api/health').then((r) => r.json()).then((h) => {
+        ownHosts = ownHosts.concat(h.lan_ips || []);
+      }).catch(() => {});
+      // Если ссылка ведёт на адрес, не похожий на этот сервер, — готовим подсказку.
+      // Присоединение при этом НЕ блокируем: решает сервер (код может существовать локально).
+      const linkTarget = (v) => {
+        const m = v.trim().match(/^(https?):\/\/([^/#]+)/i);
+        if (!m) return null;
+        const hostport = m[2];
+        const host = hostport.replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+        if (localAliases.includes(host) || ownHosts.includes(host)) return null;
+        return { scheme: m[1], hostport };
+      };
+      const foreignHint = (t) => {
+        preview.innerHTML = `<div class="hint-warn"><b>Приглашение не найдено, а ссылка ведёт на компьютер ${esc(t.hostport)}.</b><br>
+          Это окно подключено к серверу ${esc(location.host)} — чужого приглашения здесь нет.
+          Откройте ссылку прямо в браузере — или запустите на своём ПК
+          <code>raut.exe --connect ${esc(t.scheme)}://${esc(t.hostport)}</code>: откроется окно приложения, подключённое к тому серверу.</div>`;
+      };
+      const notFoundHint = () => {
+        preview.innerHTML = `<div class="hint-warn"><b>Приглашение не найдено на этом сервере.</b><br>
+          Частая причина: в ссылке адрес <code>127.0.0.1</code> — он означает «компьютер отправителя», а не ваш,
+          поэтому ссылка открыла ваш собственный сервер, где этого приглашения нет.<br>
+          Попросите друга нажать «пригласить» и скопировать <b>«Ссылку для друга»</b> — с IP-адресом его компьютера.
+          Вы должны быть в одной сети (общий Wi-Fi/роутер).</div>`;
+      };
       let infoTimer = null;
       const showPreview = async () => {
         const code = parseCode(input.value);
         if (!code) { preview.innerHTML = ''; return; }
+        const t = linkTarget(input.value);
         try {
           const info = await api('GET', '/api/invites/' + encodeURIComponent(code));
           preview.innerHTML = `<p class="modal-text">Сервер: <b style="color:var(--text)">${esc(info.guild_name)}</b> · участников: ${info.member_count}</p>`;
-        } catch (e) { preview.innerHTML = ''; }
+        } catch (e) { if (t) foreignHint(t); else preview.innerHTML = ''; }
       };
       input.addEventListener('input', () => { clearTimeout(infoTimer); infoTimer = setTimeout(showPreview, 350); });
       if (prefill) showPreview();
       ov.querySelector('[data-x=ok]').onclick = async () => {
         const code = parseCode(input.value);
         if (!code) { toast('Введите код приглашения', 'error'); return; }
+        const t = linkTarget(input.value);
         try {
           const g = await api('POST', '/api/invites/' + encodeURIComponent(code) + '/join');
           closeModal();
           if (!S.guilds.some((x) => x.id === g.id)) S.guilds.push(g);
           await selectGuild(g.id);
           toast('Вы на сервере «' + g.name + '»', 'ok');
-        } catch (e) { toast(e.message, 'error'); }
+        } catch (e) {
+          if (/не найдено|устарело/i.test(e.message)) {
+            if (t) foreignHint(t); else notFoundHint();
+            toast('Приглашение не найдено', 'error');
+          } else toast(e.message, 'error');
+        }
       };
     },
   });
@@ -703,14 +739,29 @@ function joinModal(prefill) {
 async function inviteModal() {
   if (!S.detail) return;
   try {
-    const inv = await api('POST', `/api/guilds/${S.guildId}/invites`);
-    const link = location.origin + inv.path;
+    const [inv, info] = await Promise.all([
+      api('POST', `/api/guilds/${S.guildId}/invites`),
+      fetch('/api/health').then((r) => r.json()).catch(() => null),
+    ]);
+    const localAliases = ['127.0.0.1', 'localhost', '::1'];
+    const isLocal = localAliases.includes(location.hostname);
+    const lanIps = (info && info.lan_ips) || [];
+    const httpPort = location.protocol === 'https:'
+      ? String(((info && info.https_port) || parseInt(location.port, 10) || 443) - 1)
+      : (location.port || '80');
+    // Главная ссылка — та, которую реально можно отправить другу:
+    // 127.0.0.1 на компьютере друга означает его собственный компьютер, а не ваш.
+    const localLink = location.origin + inv.path;
+    const shareLink = (isLocal && lanIps.length) ? `http://${lanIps[0]}:${httpPort}${inv.path}` : localLink;
+    const forFriend = shareLink !== localLink;
     openModal('Пригласить на сервер', `
       <p class="modal-text">Отправьте другу ссылку — он сможет войти на сервер «${esc(inv.guild_name)}» после регистрации.
-      Ссылка работает, пока ваш компьютер с запущенным Raut доступен в сети.</p>
-      <div class="invite-link"><code id="inv-link">${esc(link)}</code>
+      Друг должен быть в одной сети с вами (общий Wi-Fi/роутер), а Raut на вашем компьютере — запущен.</p>
+      <div class="section-title">${forFriend ? 'Ссылка для друга — скопируйте и отправьте' : 'Ссылка-приглашение'}</div>
+      <div class="invite-link"><code id="inv-link">${esc(shareLink)}</code>
         <button class="btn small" data-x="copy">Скопировать</button></div>
-      <p class="modal-text" style="font-size:13px">Код приглашения: <b style="color:var(--text)">${esc(inv.code)}</b></p>
+      ${forFriend ? `<p class="modal-text" style="font-size:12px">В ссылке указан IP вашего компьютера в сети. Адрес ${esc(location.hostname)} («этот компьютер») другу не подходит — у него он откроет его собственный компьютер.</p>` : ''}
+      <p class="modal-text" style="font-size:13px">Код приглашения: <b style="color:var(--text)">${esc(inv.code)}</b> — работает только на этом сервере.</p>
       <div id="inv-lan"></div>
       <div class="modal-actions"><button class="btn secondary" data-x="close">Закрыть</button></div>`, {
       onMount(ov) {
@@ -728,23 +779,31 @@ async function inviteModal() {
             toast('Выделите и скопируйте ссылку вручную (Ctrl+C)');
           }
         };
-        ov.querySelector('[data-x=copy]').onclick = () => copyText(link, ov.querySelector('#inv-link'));
-        // Ссылки для друзей в локальной сети — по HTTPS, чтобы работали звонки.
-        fetch('/api/health').then((r) => r.json()).then((info) => {
-          const box = ov.querySelector('#inv-lan');
-          if (!box || !info.https_port || !info.lan_ips || !info.lan_ips.length) return;
-          let html = '<div class="section-title">Для друзей в вашей сети (со звонками)</div>';
-          info.lan_ips.forEach((ip, i) => {
+        ov.querySelector('[data-x=copy]').onclick = () => copyText(shareLink, ov.querySelector('#inv-link'));
+        const box = ov.querySelector('#inv-lan');
+        let html = '';
+        if (forFriend) {
+          html += `<div class="section-title">Только на этом компьютере</div>
+            <div class="invite-link"><code id="inv-local">${esc(localLink)}</code>
+              <button class="btn small" data-x="copy-local">Скопировать</button></div>`;
+        }
+        if (info && info.https_port && lanIps.length) {
+          html += '<div class="section-title">Для звонков с других устройств (HTTPS)</div>';
+          lanIps.forEach((ip, i) => {
             const lanLink = `https://${ip}:${info.https_port}${inv.path}`;
             html += `<div class="invite-link"><code id="inv-lan-${i}">${esc(lanLink)}</code>
               <button class="btn small" data-lan="${i}">Скопировать</button></div>`;
           });
           html += '<p class="modal-text" style="font-size:12px">При первом открытии браузер предупредит о самоподписанном сертификате — нажмите «Дополнительно» → «Перейти». Это нормально для домашнего сервера.</p>';
-          box.innerHTML = html;
-          box.querySelectorAll('[data-lan]').forEach((b) => {
-            b.onclick = () => copyText(box.querySelector('#inv-lan-' + b.dataset.lan).textContent, box.querySelector('#inv-lan-' + b.dataset.lan));
-          });
-        }).catch(() => {});
+        } else if (isLocal && !lanIps.length) {
+          html += '<div class="hint-warn"><b>Локальная сеть не обнаружена.</b> Ссылка работает только на этом компьютере. Подключитесь к Wi-Fi/роутеру и откройте это окно заново — появится ссылка для друга.</div>';
+        }
+        box.innerHTML = html;
+        const copyLocal = ov.querySelector('[data-x=copy-local]');
+        if (copyLocal) copyLocal.onclick = () => copyText(localLink, ov.querySelector('#inv-local'));
+        box.querySelectorAll('[data-lan]').forEach((b) => {
+          b.onclick = () => copyText(box.querySelector('#inv-lan-' + b.dataset.lan).textContent, box.querySelector('#inv-lan-' + b.dataset.lan));
+        });
       },
     });
   } catch (e) { toast(e.message, 'error'); }
