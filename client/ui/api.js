@@ -34,6 +34,7 @@ const S = {
   connState: 'offline',
   unreadChannels: new Set(),
   unreadGuilds: new Set(),
+  membersOpen: false,    // выдвижная панель участников
   typing: new Map(),     // channelId -> Map(userId -> expires)
   pendingInvite: null,
   lastTypingSent: 0,

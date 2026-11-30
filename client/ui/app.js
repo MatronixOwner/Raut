@@ -17,7 +17,8 @@ function el(html) {
   return t.content.firstElementChild;
 }
 
-const AV_COLORS = ['#4a7dff', '#23a55a', '#f0b232', '#eb459e', '#9b59b6', '#e67e22', '#1abc9c', '#f23f43'];
+/* Приглушённая «салонная» палитра аватаров — под карминовую тему. */
+const AV_COLORS = ['#b0483a', '#c2913c', '#7d9c6b', '#5f8a8b', '#9c6b9e', '#c07a4e', '#8f9e4f', '#b05a7a'];
 
 function colorFor(id) { return AV_COLORS[Math.abs(Number(id) || 0) % AV_COLORS.length]; }
 
@@ -167,8 +168,9 @@ function renderAuth(mode) {
   const reg = mode === 'register';
   v.innerHTML = `
     <div class="auth-card">
-      <div class="auth-logo"><div class="logo-mark">R</div><h1>Raut</h1></div>
-      <p class="auth-sub">Чат для своих. Работает без интернета — прямо на вашем компьютере.</p>
+      <div class="auth-logo"><img class="auth-icon" src="/icon.png" alt=""><h1>Раут</h1></div>
+      <p class="auth-sub">Чат для своих — как приём гостей: только приглашённые, и всё остаётся дома.
+      Работает без интернета, прямо на вашем компьютере.</p>
       <div class="auth-tabs">
         <button data-tab="login" class="${reg ? '' : 'active'}">Вход</button>
         <button data-tab="register" class="${reg ? 'active' : ''}">Регистрация</button>
@@ -260,19 +262,20 @@ function parseInviteHash() {
   }
 }
 
-/* ---------- Рендер: панель серверов ---------- */
+/* ---------- Рендер: серверы (вкладки в верхней панели) ---------- */
 
 function renderRail() {
   const rail = $('#guild-rail');
   let html = '';
   for (const g of S.guilds) {
-    html += `<button class="guild-btn ${g.id === S.guildId ? 'active' : ''}" data-guild="${g.id}" title="${esc(g.name)}">
-      ${esc(initials(g.name))}${S.unreadGuilds.has(g.id) ? '<span class="dot"></span>' : ''}
+    html += `<button class="guild-tab ${g.id === S.guildId ? 'active' : ''}" data-guild="${g.id}" title="${esc(g.name)}">
+      <span class="g-tile">${esc(initials(g.name))}</span>
+      <span class="g-label">${esc(g.name)}</span>
+      ${S.unreadGuilds.has(g.id) ? '<span class="dot"></span>' : ''}
     </button>`;
   }
-  html += '<div class="rail-sep"></div>';
-  html += '<button class="guild-btn action" data-action="new-guild" title="Создать сервер">+</button>';
-  html += '<button class="guild-btn action" data-action="join-guild" title="Присоединиться по приглашению" style="font-size:19px">➜</button>';
+  html += '<button class="guild-tab action" data-action="new-guild" title="Создать сервер">＋ сервер</button>';
+  html += '<button class="guild-tab action" data-action="join-guild" title="Присоединиться по приглашению">по приглашению</button>';
   rail.innerHTML = html;
 }
 
@@ -282,7 +285,7 @@ function renderSidebar() {
   const header = $('#guild-header');
   const list = $('#channel-list');
   if (!S.detail) {
-    header.innerHTML = '<span class="g-name" style="color:var(--muted)">Raut</span>';
+    header.innerHTML = '<span class="g-name" style="color:var(--muted)">Раут</span>';
     list.innerHTML = '';
     return;
   }
@@ -292,14 +295,16 @@ function renderSidebar() {
     hasPerm(PERMS.MANAGE_ROLES) || hasPerm(PERMS.MANAGE_CHANNELS) || hasPerm(PERMS.BAN);
   header.innerHTML = `
     <span class="g-name" title="${esc(g.name)}">${esc(g.name)}</span>
-    <button class="icon-btn" data-action="invite" title="Пригласить на сервер">🔗</button>
-    ${canSettings ? '<button class="icon-btn" data-action="settings" title="Настройки сервера">⚙️</button>' : ''}`;
-  let html = `<div class="ch-section"><span>Текстовые каналы</span>
+    <div class="g-actions">
+      <button class="icon-btn" data-action="invite" title="Пригласить на сервер">🔗 пригласить</button>
+      ${canSettings ? '<button class="icon-btn" data-action="settings" title="Настройки сервера">⚙️ настройки</button>' : ''}
+    </div>`;
+  let html = `<div class="ch-section"><span>Каналы</span>
     ${canManage ? '<button data-action="new-channel" title="Создать канал">+</button>' : ''}</div>`;
   for (const c of S.detail.channels) {
     html += `
       <div class="channel ${c.id === S.channelId ? 'active' : ''}" data-channel="${c.id}">
-        <span class="hash">#</span>
+        <span class="hash">§</span>
         <span class="ch-name">${esc(c.name)}</span>
         ${S.unreadChannels.has(c.id) ? '<span class="unread-dot"></span>' : ''}
         ${canManage ? `<button class="ch-edit" data-edit-channel="${c.id}" title="Переименовать канал">✏️</button>` : ''}
@@ -333,8 +338,12 @@ function renderChatHeader() {
   const c = activeChannel();
   if (!c) { h.innerHTML = ''; return; }
   const canManage = hasPerm(PERMS.MANAGE_CHANNELS);
-  h.innerHTML = `<span class="hash">#</span><span>${esc(c.name)}</span>
-    ${canManage ? `<button class="icon-btn" data-action="rename-channel" title="Переименовать канал" style="margin-left:auto">✏️</button>
+  const n = S.detail ? S.detail.members.length : 0;
+  h.innerHTML = `<span class="hash">§</span><span class="chat-title">${esc(c.name)}</span>
+    <span class="chat-sub">канал сервера «${esc(S.detail.guild.name)}»</span>
+    <span class="spacer"></span>
+    <button class="members-toggle ${S.membersOpen ? 'on' : ''}" data-action="toggle-members" title="Показать или скрыть участников">👥 Участники · ${n}</button>
+    ${canManage ? `<button class="icon-btn" data-action="rename-channel" title="Переименовать канал">✏️</button>
     <button class="icon-btn" data-action="delete-channel" title="Удалить канал">🗑</button>` : ''}`;
 }
 
@@ -342,14 +351,17 @@ function renderEmptyChat() {
   $('#chat-header').innerHTML = '';
   $('#composer-wrap').innerHTML = '';
   $('#typing').textContent = '';
-  $('#members').innerHTML = '';
+  S.membersOpen = false;
+  const mem = $('#members');
+  mem.innerHTML = '';
+  mem.classList.add('hidden');
   const box = $('#messages');
   if (S.guilds.length === 0) {
     box.innerHTML = `
       <div class="empty-state">
-        <div class="big">👋</div>
-        <h2>Добро пожаловать в Raut!</h2>
-        <p>Создайте свой сервер или присоединитесь по приглашению.<br>
+        <div class="big">❦</div>
+        <h2>Добро пожаловать на раут!</h2>
+        <p>Создайте свой сервер — или примите приглашение.<br>
         Всё работает локально: данные не покидают ваш компьютер.</p>
         <div style="display:flex;gap:10px">
           <button class="btn" data-action="new-guild">Создать сервер</button>
@@ -357,7 +369,7 @@ function renderEmptyChat() {
         </div>
       </div>`;
   } else {
-    box.innerHTML = `<div class="empty-state"><div class="big">💬</div><h2>Выберите канал</h2><p>Слева — список каналов вашего сервера.</p></div>`;
+    box.innerHTML = `<div class="empty-state"><div class="big">§</div><h2>Выберите канал</h2><p>Слева — список каналов вашего сервера.</p></div>`;
   }
 }
 
@@ -366,13 +378,14 @@ function messageHTML(m) {
     return `<div class="msg-system" data-id="${m.id}">${esc(m.author.username)} ${esc(m.content)} <span class="sys-time">· ${fmtTime(m.created_at)}</span></div>`;
   }
   const canDel = (S.me && m.author.id === S.me.id) || hasPerm(PERMS.MANAGE_MESSAGES);
+  const mine = !!(S.me && m.author.id === S.me.id);
   const color = roleColorFor(m.author.id);
   return `
-    <div class="msg" data-id="${m.id}">
-      ${avatarHTML(m.author, 40)}
+    <div class="msg ${mine ? 'mine' : ''}" data-id="${m.id}">
+      ${avatarHTML(m.author, 36)}
       <div class="msg-body">
         <div class="msg-head">
-          <span class="msg-author" style="color:${esc(color)}" data-user="${m.author.id}">${esc(m.author.username)}</span>
+          <span class="msg-author" style="color:${esc(color)}" data-user="${m.author.id}">${mine ? 'Вы' : esc(m.author.username)}</span>
           <span class="msg-time">${fmtTime(m.created_at)}</span>
         </div>
         <div class="msg-text">${esc(m.content)}</div>
@@ -397,7 +410,7 @@ function renderMessages() {
     html += messageHTML(m);
   }
   if (S.messages.length === 0) {
-    html += `<div class="empty-state"><div class="big">✨</div><h2>Начало канала #${esc(activeChannel().name)}</h2><p>Напишите первое сообщение!</p></div>`;
+    html += `<div class="empty-state"><div class="big">❦</div><h2>Начало канала «${esc(activeChannel().name)}»</h2><p>Напишите первое сообщение!</p></div>`;
   }
   box.innerHTML = html;
   box.scrollTop = prevTop;
@@ -437,10 +450,18 @@ function renderComposer() {
   }
   const existing = wrap.querySelector('#composer');
   if (existing) {
-    existing.placeholder = `Написать в #${esc(c.name)}… (Enter — отправить, Shift+Enter — новая строка)`;
+    existing.placeholder = `Написать в «${c.name}»…`;
     return;
   }
-  wrap.innerHTML = `<textarea id="composer" rows="1" maxlength="2000" placeholder="Написать в #${esc(c.name)}… (Enter — отправить, Shift+Enter — новая строка)"></textarea>`;
+  wrap.innerHTML = `
+    <div class="composer-card">
+      <textarea id="composer" rows="1" maxlength="2000" placeholder="Написать в «${esc(c.name)}»…"></textarea>
+      <div class="composer-side">
+        <button class="btn send" id="send-btn" title="Отправить сообщение">Отправить</button>
+        <span class="composer-hint">Enter — отправить<br>Shift+Enter — новая строка</span>
+      </div>
+    </div>`;
+  $('#send-btn').onclick = sendMessage;
   const ta = $('#composer');
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -474,7 +495,8 @@ function renderTyping() {
 
 function renderMembers() {
   const box = $('#members');
-  if (!S.detail) { box.innerHTML = ''; return; }
+  if (!S.detail) { box.innerHTML = ''; box.classList.add('hidden'); return; }
+  box.classList.toggle('hidden', !S.membersOpen);
   const online = [], offline = [];
   for (const m of S.detail.members) (m.online ? online : offline).push(m);
   const row = (m) => {
@@ -488,7 +510,9 @@ function renderMembers() {
         ${owner ? '<span class="m-badge" title="Владелец сервера">👑</span>' : ''}
       </div>`;
   };
-  let html = `<div class="m-section">В сети — ${online.length}</div>` + online.map(row).join('');
+  let html = `<div class="drawer-head"><h3>Участники</h3>
+    <button class="modal-x" data-action="toggle-members" title="Скрыть панель">✕</button></div>`;
+  html += `<div class="m-section">В сети — ${online.length}</div>` + online.map(row).join('');
   if (offline.length) html += `<div class="m-section">Не в сети — ${offline.length}</div>` + offline.map(row).join('');
   box.innerHTML = html;
 }
@@ -824,7 +848,7 @@ function renderSettingsRoles(box) {
   for (const r of roles) {
     html += `
       <div class="role-row">
-        <span class="role-dot" style="background:${esc(r.color || '#949ba4')}"></span>
+        <span class="role-dot" style="background:${esc(r.color || '#a68f88')}"></span>
         <span class="r-name">${esc(r.name)}</span>
         ${r.is_default ? '<span class="r-tag">по умолчанию</span>' : `
           <button class="btn small secondary" data-edit-role="${r.id}">Изменить</button>
@@ -862,7 +886,7 @@ function roleModal(role) {
       <div class="field" style="flex:1"><label>Название роли</label>
         <input type="text" id="r-name" maxlength="64" value="${esc(role ? role.name : '')}" placeholder="Например, Модератор"></div>
       <div class="field"><label>Цвет</label>
-        <input type="color" class="color-input" id="r-color" value="${esc(role && role.color ? role.color : '#949ba4')}"></div>
+        <input type="color" class="color-input" id="r-color" value="${esc(role && role.color ? role.color : '#a68f88')}"></div>
     </div>
     <div class="section-title">Права</div>
     <div class="perm-grid">${permChecks}</div>
@@ -939,7 +963,7 @@ function memberModal(uid) {
   const roleChips = m.role_ids.map((rid) => {
     const r = S.detail.roles.find((x) => x.id === rid);
     if (!r) return '';
-    return `<span class="chip"><span class="role-dot" style="background:${esc(r.color || '#949ba4')}"></span>${esc(r.name)}</span>`;
+    return `<span class="chip"><span class="role-dot" style="background:${esc(r.color || '#a68f88')}"></span>${esc(r.name)}</span>`;
   }).join('');
 
   let actions = '';
@@ -949,7 +973,7 @@ function memberModal(uid) {
         const dis = (r.permissions & PERMS.ADMIN) && !iAmOwner;
         return `<label class="perm-item"><input type="checkbox" data-mrole="${r.id}"
           ${m.role_ids.includes(r.id) ? 'checked' : ''} ${dis ? 'disabled' : ''}>
-          <span><span class="role-dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${esc(r.color || '#949ba4')}"></span> ${esc(r.name)}</span></label>`;
+          <span><span class="role-dot" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${esc(r.color || '#a68f88')}"></span> ${esc(r.name)}</span></label>`;
       }).join('');
       if (checks) {
         actions += `<div class="section-title">Роли участника</div>
@@ -1053,13 +1077,13 @@ function profileModal() {
     </div>
     <div class="section-title">Ник</div>
     <div style="display:flex;gap:8px">
-      <input type="text" id="p-name" maxlength="32" value="${esc(u.username)}" style="flex:1;background:var(--rail);border:1px solid var(--border);border-radius:6px;padding:10px 12px">
+      <input type="text" id="p-name" maxlength="32" value="${esc(u.username)}" style="flex:1;background:#1b1212;border:1px solid var(--border);border-radius:6px;padding:10px 12px">
       <button class="btn" data-x="save-name">Сохранить</button>
     </div>
     <div class="section-title">Смена пароля</div>
-    <div class="field"><input type="password" id="p-cur" placeholder="Текущий пароль" style="background:var(--rail);border:1px solid var(--border);border-radius:6px;padding:10px 12px;width:100%"></div>
+    <div class="field"><input type="password" id="p-cur" placeholder="Текущий пароль" style="background:#1b1212;border:1px solid var(--border);border-radius:6px;padding:10px 12px;width:100%"></div>
     <div style="display:flex;gap:8px">
-      <input type="password" id="p-new" placeholder="Новый пароль (мин. 8 символов)" style="flex:1;background:var(--rail);border:1px solid var(--border);border-radius:6px;padding:10px 12px">
+      <input type="password" id="p-new" placeholder="Новый пароль (мин. 8 символов)" style="flex:1;background:#1b1212;border:1px solid var(--border);border-radius:6px;padding:10px 12px">
       <button class="btn" data-x="save-pass">Сменить</button>
     </div>
     <div class="section-title">Мои данные (152-ФЗ)</div>
@@ -1345,6 +1369,11 @@ document.addEventListener('click', async (e) => {
     else if (a === 'profile') profileModal();
     else if (a === 'logout') doLogout();
     else if (a === 'load-more') loadOlder();
+    else if (a === 'toggle-members') {
+      S.membersOpen = !S.membersOpen;
+      renderMembers();
+      renderChatHeader();
+    }
     return;
   }
   const guildEl = t.closest('[data-guild]');

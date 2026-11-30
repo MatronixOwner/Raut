@@ -1,5 +1,6 @@
 // Raut — десктопный чат для России. Один exe: встроенный сервер (Go + SQLite),
-// встроенный веб-интерфейс и автоматическое открытие окна браузера.
+// встроенный интерфейс и НАТИВНОЕ окно приложения (WebView2 на Windows).
+// Если WebView2 недоступен — запасной вариант: открыть в браузере.
 // Данные хранятся локально на машине пользователя (152-ФЗ).
 package main
 
@@ -27,7 +28,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-var version = "0.1.0-mvp"
+var version = "0.3.0"
 
 func main() {
 	var (
@@ -45,14 +46,26 @@ func main() {
 		return
 	}
 
-	// Режим «только клиент»: ничего не запускаем локально, просто открываем сервер.
+	// Режим «только клиент»: локальный сервер не запускаем, открываем окно
+	// приложения с указанным сервером.
 	if *connect != "" {
 		url := *connect
 		if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 			url = "http://" + url
 		}
-		if err := openBrowser(url); err != nil {
-			fatal("Не удалось открыть браузер: " + err.Error() + "\nОткройте вручную: " + url)
+		logger := log.New(os.Stderr, "", log.LstdFlags)
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+		if !*noBrowser {
+			dir := defaultDataDir()
+			_ = os.MkdirAll(dir, 0o755)
+			profile := filepath.Join(dir, fmt.Sprintf("webview-connect-%d", os.Getpid()))
+			if runDesktopWindow(url, profile, logger, stop) {
+				return
+			}
+			if err := openBrowser(url); err != nil {
+				fatal("Не удалось открыть браузер: " + err.Error() + "\nОткройте вручную: " + url)
+			}
 		}
 		return
 	}
@@ -82,7 +95,15 @@ func main() {
 		local := fmt.Sprintf("http://127.0.0.1:%d", *port)
 		if existingRaut(local) {
 			logger.Printf("Raut уже запущен, открываю %s", local)
-			_ = openBrowser(local)
+			if !*noBrowser {
+				stop := make(chan os.Signal, 1)
+				signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+				// Отдельный профиль WebView2: основной занят первым экземпляром.
+				profile := filepath.Join(dir, fmt.Sprintf("webview-%d", os.Getpid()))
+				if !runDesktopWindow(local, profile, logger, stop) {
+					_ = openBrowser(local)
+				}
+			}
 			return
 		}
 		fatal(fmt.Sprintf("Не удалось занять порт %d.\nВозможно, порт занят другой программой.\nЗапустите с другим портом: raut.exe --port 8331\n\n%s", *port, err.Error()))
@@ -108,20 +129,27 @@ func main() {
 
 	local := fmt.Sprintf("http://127.0.0.1:%d", *port)
 	logger.Printf("Raut %s запущен. Данные: %s", version, dir)
-	logger.Printf("Откройте в браузере: %s", local)
+	logger.Printf("Адрес сервера: %s", local)
 	for _, ip := range lanIPs() {
 		logger.Printf("Другие устройства в сети: http://%s:%d", ip, *port)
 	}
 
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+
+	windowClosed := false
 	if !*noBrowser {
-		if err := openBrowser(local); err != nil {
+		// Сначала пробуем НАТИВНОЕ окно приложения (как у Discord-клиента).
+		profile := filepath.Join(dir, "webview")
+		if runDesktopWindow(local, profile, logger, stop) {
+			windowClosed = true // пользователь закрыл окно — завершаемся
+		} else if err := openBrowser(local); err != nil {
 			logger.Printf("Не удалось открыть браузер автоматически: %v. Откройте вручную: %s", err, local)
 		}
 	}
-
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	<-stop
+	if !windowClosed {
+		<-stop
+	}
 	logger.Printf("Останавливаюсь…")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

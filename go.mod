@@ -4,13 +4,15 @@ go 1.26.0
 
 require (
 	github.com/gorilla/websocket v1.5.3
+	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
 	github.com/ncruces/go-sqlite3 v0.38.1
+	golang.org/x/sys v0.50.0
 )
 
 require (
+	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 )
 
 // Все зависимости тянутся напрямую с github.com (без proxy.golang.org и sum.golang.org,

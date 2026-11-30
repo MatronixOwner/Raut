@@ -1,0 +1,85 @@
+//go:build windows
+
+package main
+
+import (
+	"log"
+	"os"
+	"runtime"
+
+	"github.com/jchv/go-webview2"
+	"golang.org/x/sys/windows/registry"
+)
+
+// webview2Available проверяет, установлен ли WebView2 Evergreen Runtime.
+// На Windows 10/11 он обычно уже есть; если нет — откроем браузер.
+func webview2Available() bool {
+	const guid = `{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}`
+	paths := []string{
+		`SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\` + guid,
+		`SOFTWARE\Microsoft\EdgeUpdate\Clients\` + guid,
+	}
+	for _, root := range []registry.Key{registry.LOCAL_MACHINE, registry.CURRENT_USER} {
+		for _, p := range paths {
+			k, err := registry.OpenKey(root, p, registry.QUERY_VALUE)
+			if err != nil {
+				continue
+			}
+			pv, _, err := k.GetStringValue("pv")
+			k.Close()
+			if err == nil && pv != "" && pv != "0.0.0.0" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// runDesktopWindow открывает НАТИВНОЕ окно приложения: без адресной строки,
+// со своей иконкой в заголовке и панели задач (ресурс 32512 в exe).
+// dataPath — каталог профиля WebView2 (у каждого экземпляра свой).
+// Возвращает true, если окно работало и было закрыто; false — WebView2
+// недоступен, и вызывающий код откроет браузер как запасной вариант.
+func runDesktopWindow(url, dataPath string, logger *log.Logger, stop <-chan os.Signal) bool {
+	if !webview2Available() {
+		logger.Printf("WebView2 не найден — открываю в браузере как запасной вариант")
+		return false
+	}
+	// Окно и цикл сообщений должны жить на одном потоке ОС.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	w := webview2.NewWithOptions(webview2.WebViewOptions{
+		Debug:     false,
+		AutoFocus: true,
+		DataPath:  dataPath,
+		WindowOptions: webview2.WindowOptions{
+			Title:  "Raut — чат для своих",
+			Width:  1280,
+			Height: 840,
+			Center: true,
+			// IconId 0 → окно берёт иконку из ресурса 32512 (наша иконка).
+		},
+	})
+	if w == nil {
+		logger.Printf("Не удалось создать окно WebView2 — открываю в браузере")
+		return false
+	}
+	defer w.Destroy()
+
+	// Ctrl+C / SIGTERM в консоли тоже закрывают окно.
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-stop:
+			w.Terminate()
+		case <-done:
+		}
+	}()
+
+	w.Navigate(url)
+	logger.Printf("Открыто окно приложения: %s", url)
+	w.Run() // блокирует, пока пользователь не закроет окно
+	close(done)
+	return true
+}
