@@ -247,6 +247,25 @@ def main() -> None:
     assert export["user"]["id"] == bid and isinstance(export["messages"], list)
     ok("выгрузка персональных данных работает")
 
+    print("[10] Профиль: оформление и бейдж Owner Raut")
+    api.call("PATCH", "/api/me", {"bio": "Проверяю профиль", "status": "На проверке", "accent": "#4a7fd4"}, at)
+    me = api.call("GET", "/api/me", token=at)
+    assert me["bio"] == "Проверяю профиль" and me["status"] == "На проверке" and me["accent"] == "#4a7fd4"
+    ok("статус, «о себе» и акцентный цвет сохраняются")
+    api.call("PATCH", "/api/me", {"accent": "не-цвет"}, at, want=400)
+    ok("некорректный цвет отклоняется (400)")
+    ev = wb.expect("user.updated", lambda d: d.get("id") == aid and d.get("status") == "На проверке")
+    ok("оформление профиля доставляется в реальном времени")
+    try:
+        f = api.call("POST", "/api/auth/register", {"username": "MertBers", "password": "пароль-12345", "consent": True}, want=201)
+    except RuntimeError:
+        f = api.call("POST", "/api/auth/login", {"username": "MertBers", "password": "пароль-12345"})
+    assert f["user"].get("founder") is True
+    fid = f["user"]["id"]
+    other = api.call("GET", f"/api/users/{fid}", token=bt)
+    assert other.get("founder") is True
+    ok("ник MertBers носит бейдж Owner Raut, виден другим пользователям")
+
     wa.close()
     wb.close()
     print(f"\nВСЕ ПРОВЕРКИ ПРОЙДЕНЫ: {CHECKS} ✔")

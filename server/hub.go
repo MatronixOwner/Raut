@@ -291,6 +291,7 @@ func (s *Server) handleTyping(u *User, chID int64) {
 var callActions = map[string]bool{
 	"invite": true, "accept": true, "decline": true, "busy": true,
 	"offer": true, "answer": true, "ice": true, "hangup": true,
+	"share": true, // вкл/выкл демонстрацию экрана (поле on)
 }
 
 // handleCallSignal ретранслирует сигнализацию звонка между двумя участниками.

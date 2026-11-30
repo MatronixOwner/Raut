@@ -1,4 +1,4 @@
-# Протокол Raut (MVP)
+# Протокол Raut (v0.5.0)
 
 Свой REST + WebSocket протокол поверх JSON. Никаких внешних SDK.
 Базовый адрес: `http://<хост>:8330`. Все ответы — JSON в UTF-8.
@@ -20,14 +20,16 @@ Authorization: Bearer <токен>
 
 | Метод | Путь | Описание |
 |---|---|---|
-| GET | `/api/health` | `{app:"raut", version, ok, time}` |
+| GET | `/api/health` | `{app:"raut", version, ok, time, https_port, lan_ips}` |
 | POST | `/api/auth/register` | `{username, password, consent:true}` → `{token, user}`. Consent обязателен (152-ФЗ) |
 | POST | `/api/auth/login` | `{username, password}` → `{token, user}` |
 | POST | `/api/auth/logout` | завершить сессию |
 | GET | `/api/me` | мой профиль + сведения о согласии |
-| PATCH | `/api/me` | `{username}` — смена ника |
+| PATCH | `/api/me` | `{username?, bio?, status?, accent?}` — ник и оформление профиля; отсутствующие поля не меняются. `bio` ≤ 300 символов, `status` ≤ 80, `accent` — `#RRGGBB` или пусто |
 | POST | `/api/me/password` | `{current_password, new_password}` |
 | POST | `/api/me/avatar` | multipart, поле `avatar` (PNG/JPEG/GIF ≤ 2 МБ) → обрезка 256×256 |
+| POST | `/api/me/banner` | multipart, поле `banner` (PNG/JPEG/GIF ≤ 2 МБ) → обрезка 960×320 |
+| DELETE | `/api/me/banner` | убрать баннер профиля |
 | DELETE | `/api/me` | удаление аккаунта с обезличиванием сообщений |
 | GET | `/api/me/export` | выгрузка своих ПДн (JSON-файл) |
 | GET | `/api/users/{id}` | публичный профиль |
@@ -98,12 +100,39 @@ Authorization: Bearer <токен>
 | `member.left` | `{guild_id, user_id}` | выход/кик/бан |
 | `presence` | `{guild_id, user_id, online}` | онлайн-статус |
 | `typing` | `{guild_id, channel_id, user_id}` | набор текста (не чаще 1/2 с) |
-| `user.updated` | пользователь | смена ника/аватара, обезличивание |
+| `user.updated` | пользователь | смена ника/аватара/оформления профиля, обезличивание |
 | `role.created` / `role.updated` | `{guild_id, role}` | роли |
 | `role.deleted` | `{guild_id, role_id}` | роль удалена |
 
 Клиент → сервер: `{"type":"typing","data":{"channel_id":N}}`.
 Ping/Ping-Pong каждые 30 с; мёртвые соединения закрываются через 70 с.
+
+### Звонки и демонстрация экрана (сигнализация)
+
+Клиент → сервер: `{"type":"call","data":{"action":"…","to":<id>,…}}`.
+Сервер проверяет, что адресат существует, не равен отправителю и состоит
+с ним хотя бы в одном общем сервере, затем ретранслирует сообщение адресату,
+добавляя `from` и `from_name`. Сам звук и видео идут напрямую между
+участниками по WebRTC (`iceServers: []` — только локальная сеть), через сервер
+не проходят и не сохраняются.
+
+| `action` | Поля | Назначение |
+|---|---|---|
+| `invite` | `to` | приглашение позвонить (не чаще 1/3 с; офлайн → `unavailable`) |
+| `accept` / `decline` / `busy` | `to` | ответ на приглашение |
+| `offer` / `answer` | `to`, `sdp` | обмен SDP (в т.ч. повторное согласование при демонстрации) |
+| `ice` | `to`, `candidate` | ICE-кандидат |
+| `share` | `to`, `on:true\|false` | включение/выключение демонстрации экрана |
+| `hangup` | `to` | завершение звонка |
+
+Сервер → клиент: `{"type":"call","data":{action, from, from_name, …}}`.
+Дополнительно сервер сам шлёт `unavailable`, если адресат приглашения не в сети.
+
+## Объект пользователя
+
+`{id, username, avatar_url, bio, status, accent, banner_url, founder, created_at, deleted}`.
+`founder:true` — постоянный бейдж «Owner Raut» — носит ник `MertBers`
+(создатель приложения). Поля оформления видны всем участникам общих серверов.
 
 ## Форматы
 

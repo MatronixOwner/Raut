@@ -78,6 +78,8 @@ func (s *Server) routes() {
 	m.HandleFunc("PATCH /api/me", s.authed(s.handleUpdateMe))
 	m.HandleFunc("POST /api/me/password", s.authed(s.handleChangePassword))
 	m.HandleFunc("POST /api/me/avatar", s.authed(s.handleAvatar))
+	m.HandleFunc("POST /api/me/banner", s.authed(s.handleBanner))
+	m.HandleFunc("DELETE /api/me/banner", s.authed(s.handleDeleteBanner))
 	m.HandleFunc("DELETE /api/me", s.authed(s.handleDeleteMe))
 	m.HandleFunc("GET /api/me/export", s.authed(s.handleExport))
 	m.HandleFunc("GET /api/users/{id}", s.authed(s.handleUser))

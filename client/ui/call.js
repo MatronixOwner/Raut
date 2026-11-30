@@ -3,11 +3,16 @@
    Работает в защищённом контексте: https:// либо http://127.0.0.1 / localhost. */
 'use strict';
 
-let call = null; // {peerId, peerName, state, pc, local, muted, connected, start, timer, timeout, iceBuf}
+let call = null; // {peerId, peerName, state, pc, local, muted, connected, start, timer, timeout, iceBuf,
+                 //  screen, sharing, screenSender, remoteSharing, remoteScreen, screenBig}
 
 function callSupported() {
   return typeof RTCPeerConnection !== 'undefined' &&
     !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+}
+
+function shareSupported() {
+  return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 }
 
 async function serverInfo() {
@@ -34,10 +39,27 @@ function setupPC() {
     }
   };
   call.pc.ontrack = (e) => {
+    if (e.track.kind === 'video') {
+      // Демонстрация экрана собеседника.
+      if (!call) return;
+      call.remoteScreen = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+      call.remoteSharing = true;
+      renderScreen();
+      renderCall();
+      e.track.onended = () => {
+        if (!call) return;
+        call.remoteSharing = false;
+        call.remoteScreen = null;
+        renderScreen();
+        renderCall();
+      };
+      return;
+    }
     const audio = document.getElementById('call-audio');
     if (audio && e.streams && e.streams[0]) {
       audio.srcObject = e.streams[0];
-      audio.play().catch(() => {});
+      const p = audio.play();
+      if (p && p.catch) p.catch(() => {});
     }
   };
   call.pc.onconnectionstatechange = () => {
@@ -132,10 +154,12 @@ function endCall(notify) {
   if (call.timer) clearInterval(call.timer);
   if (call.pc) { try { call.pc.close(); } catch (e) {} }
   if (call.local) call.local.getTracks().forEach((t) => t.stop());
+  if (call.screen) call.screen.getTracks().forEach((t) => t.stop());
   const audio = document.getElementById('call-audio');
   if (audio) audio.srcObject = null;
   call = null;
   renderCall();
+  renderScreen();
 }
 
 function toggleMute() {
@@ -143,6 +167,63 @@ function toggleMute() {
   call.muted = !call.muted;
   call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
   renderCall();
+}
+
+/* ---------- Демонстрация экрана ---------- */
+
+// Повторное согласование соединения (добавили/убрали видеодорожку).
+async function renegotiate() {
+  if (!call || !call.pc) return;
+  const offer = await call.pc.createOffer();
+  await call.pc.setLocalDescription(offer);
+  wsSend({ type: 'call', data: { action: 'offer', to: call.peerId, sdp: call.pc.localDescription } });
+}
+
+async function startShare() {
+  if (!call || call.state !== 'active') return;
+  if (!call.connected) { toast('Дождитесь соединения со собеседником'); return; }
+  if (call.sharing) return;
+  if (call.remoteSharing) { toast('Собеседник уже показывает экран — одновременно можно только одному'); return; }
+  if (!shareSupported()) { toast('Этот браузер не поддерживает демонстрацию экрана', 'error'); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+  } catch (e) {
+    if (e && e.name === 'NotAllowedError') return; // пользователь закрыл выбор окна
+    toast('Не удалось начать показ: ' + e.message, 'error');
+    return;
+  }
+  if (!call || call.state !== 'active') { stream.getTracks().forEach((t) => t.stop()); return; }
+  const track = stream.getVideoTracks()[0];
+  if (!track) { stream.getTracks().forEach((t) => t.stop()); return; }
+  call.screen = stream;
+  call.sharing = true;
+  track.onended = () => stopShare(); // пользователь нажал «Остановить» в браузере
+  try {
+    call.screenSender = call.pc.addTrack(track, stream);
+    await renegotiate();
+  } catch (e) {
+    toast('Ошибка демонстрации: ' + e.message, 'error');
+    stopShare();
+    return;
+  }
+  wsSend({ type: 'call', data: { action: 'share', to: call.peerId, on: true } });
+  renderCall();
+  renderScreen();
+}
+
+async function stopShare() {
+  if (!call || !call.sharing) return;
+  call.sharing = false;
+  if (call.screen) { call.screen.getTracks().forEach((t) => t.stop()); call.screen = null; }
+  const sender = call.screenSender;
+  call.screenSender = null;
+  wsSend({ type: 'call', data: { action: 'share', to: call.peerId, on: false } });
+  if (sender && call.pc) {
+    try { call.pc.removeTrack(sender); await renegotiate(); } catch (e) {}
+  }
+  renderCall();
+  renderScreen();
 }
 
 function flushIce() {
@@ -199,6 +280,14 @@ async function handleCallEvent(d) {
       }
       break;
     }
+    case 'share':
+      if (call && call.peerId === from) {
+        call.remoteSharing = !!d.on;
+        if (!d.on) call.remoteScreen = null;
+        renderCall();
+        renderScreen();
+      }
+      break;
     case 'decline':
       if (call && call.peerId === from) { toast('Звонок отклонён'); endCall(false); }
       break;
@@ -241,15 +330,50 @@ function renderCall() {
       const s = Math.floor((Date.now() - call.start) / 1000);
       dur = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
     }
+    const shareBtn = call.sharing
+      ? `<button class="btn small" id="call-share">${icon('monitor', 15)} Остановить показ</button>`
+      : `<button class="btn small secondary" id="call-share" ${shareSupported() && !call.remoteSharing ? '' : 'disabled'}
+          title="${!shareSupported() ? 'Браузер не поддерживает демонстрацию' : call.remoteSharing ? 'Собеседник уже показывает экран' : 'Показать свой экран собеседнику'}">${icon('monitor', 15)} Показать экран</button>`;
     root.innerHTML = `<div class="call-bar active">
-      <div class="call-info"><span class="call-ico">${icon('phone', 18)}</span> <b>${name}</b> · ${dur}${call.muted ? ' · ' + icon('mic-off', 14) + ' вы' : ''}</div>
+      <div class="call-info"><span class="call-ico">${icon('phone', 18)}</span> <b>${name}</b> · ${dur}${call.muted ? ' · ' + icon('mic-off', 14) + ' вы' : ''}${call.remoteSharing ? ' · ' + icon('monitor', 14) + ' показ экрана' : ''}</div>
       <div class="call-actions">
+        ${shareBtn}
         <button class="btn small secondary" id="call-mute">${call.muted ? icon('mic', 15) + ' Включить микрофон' : icon('mic-off', 15) + ' Выключить микрофон'}</button>
         <button class="btn small danger" id="call-hangup">${icon('phone-off', 15)} Завершить</button>
       </div></div>`;
+    document.getElementById('call-share').onclick = () => { call && call.sharing ? stopShare() : startShare(); };
     document.getElementById('call-mute').onclick = toggleMute;
     document.getElementById('call-hangup').onclick = () => endCall(true);
   }
+}
+
+/* ---------- Панель демонстрации экрана ---------- */
+
+function renderScreen() {
+  const root = document.getElementById('screen-root');
+  if (!root) return;
+  const stream = call ? (call.sharing ? call.screen : call.remoteSharing ? call.remoteScreen : null) : null;
+  if (!call || !stream) { root.innerHTML = ''; return; }
+  const who = call.sharing ? 'вы показываете' : esc(call.peerName) + ' показывает';
+  root.innerHTML = `<div class="screen-panel ${call.screenBig ? 'big' : ''}">
+    <div class="screen-head">
+      <span class="screen-title">${icon('monitor', 16)} Демонстрация экрана · ${who}</span>
+      <span class="screen-actions">
+        <button class="btn small secondary" id="screen-size">${call.screenBig ? 'Свернуть' : 'Развернуть'}</button>
+        ${call.sharing ? '<button class="btn small danger" id="screen-stop">' + icon('x', 14) + ' Остановить</button>' : ''}
+      </span>
+    </div>
+    <video id="screen-video" autoplay playsinline muted></video>
+  </div>`;
+  const video = root.querySelector('#screen-video');
+  video.srcObject = stream;
+  const p = video.play();
+  if (p && p.catch) p.catch(() => {});
+  const toggleSize = () => { if (call) { call.screenBig = !call.screenBig; renderScreen(); } };
+  root.querySelector('#screen-size').onclick = toggleSize;
+  video.onclick = toggleSize;
+  const stopBtn = root.querySelector('#screen-stop');
+  if (stopBtn) stopBtn.onclick = stopShare;
 }
 
 /* Доступ из app.js (загружается раньше call.js). */

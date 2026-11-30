@@ -564,6 +564,19 @@ func TestCallSignaling(t *testing.T) {
 		t.Fatalf("ice не доставлен: %v", dataOf(ev))
 	}
 
+	// Демонстрация экрана: включение и выключение (сигнал share).
+	wsCall(t, aWS, map[string]any{"action": "share", "to": bID, "on": true})
+	ev = expectEvent(t, bWS, "call")
+	d = dataOf(ev)
+	if d["action"] != "share" || d["on"] != true || int64(d["from"].(float64)) != aID {
+		t.Fatalf("share on не доставлен: %v", d)
+	}
+	wsCall(t, aWS, map[string]any{"action": "share", "to": bID, "on": false})
+	ev = expectEvent(t, bWS, "call")
+	if d = dataOf(ev); d["action"] != "share" || d["on"] != false {
+		t.Fatalf("share off не доставлен: %v", d)
+	}
+
 	// Посторонний не может звонить Звонящему (нет общего сервера): событие не дойдёт.
 	wsCall(t, cWS, map[string]any{"action": "invite", "to": aID})
 	// Завершение звонка.
@@ -582,5 +595,102 @@ func TestCallSignaling(t *testing.T) {
 	ev = expectEvent(t, bWS, "call")
 	if dataOf(ev)["action"] != "unavailable" || int64(dataOf(ev)["from"].(float64)) != dID {
 		t.Fatalf("ожидался unavailable для офлайн: %v", dataOf(ev))
+	}
+}
+
+// TestProfileCustomization — оформление профиля, баннер и бейдж создателя.
+func TestProfileCustomization(t *testing.T) {
+	e := newTestEnv(t)
+	founderTok, founderID := e.register("MertBers")
+	bobTok, _ := e.register("Обычный")
+
+	// Бейдж создателя: у MertBers — есть, у остальных — нет.
+	me := e.doJSON("GET", "/api/me", nil, founderTok, 200)
+	if me["founder"] != true {
+		t.Fatalf("у MertBers должен быть founder=true: %v", me)
+	}
+	bobMe := e.doJSON("GET", "/api/me", nil, bobTok, 200)
+	if bobMe["founder"] == true {
+		t.Fatal("у обычного пользователя не должно быть founder")
+	}
+
+	// Сохранение статуса, «о себе» и цвета.
+	e.doJSON("PATCH", "/api/me", map[string]any{
+		"bio": "Создатель Raut. Люблю локальные чаты.", "status": "Пишу код", "accent": "#d0404b",
+	}, founderTok, 200)
+	me = e.doJSON("GET", "/api/me", nil, founderTok, 200)
+	if me["bio"] != "Создатель Raut. Люблю локальные чаты." || me["status"] != "Пишу код" || me["accent"] != "#d0404b" {
+		t.Fatalf("профиль не сохранился: %v", me)
+	}
+
+	// Частичное обновление: только статус — «о себе» не теряется.
+	e.doJSON("PATCH", "/api/me", map[string]any{"status": "Отдыхаю"}, founderTok, 200)
+	me = e.doJSON("GET", "/api/me", nil, founderTok, 200)
+	if me["status"] != "Отдыхаю" || me["bio"] != "Создатель Raut. Люблю локальные чаты." {
+		t.Fatalf("частичное обновление затёрло поля: %v", me)
+	}
+
+	// Валидация: плохой цвет и слишком длинное «о себе».
+	e.doJSON("PATCH", "/api/me", map[string]any{"accent": "красный"}, founderTok, 400)
+	e.doJSON("PATCH", "/api/me", map[string]any{"bio": strings.Repeat("я", 301)}, founderTok, 400)
+
+	// Другой пользователь видит оформление и бейдж в профиле MertBers.
+	other := e.doJSON("GET", fmt.Sprintf("/api/users/%d", founderID), nil, bobTok, 200)
+	if other["founder"] != true || other["status"] != "Отдыхаю" || other["accent"] != "#d0404b" {
+		t.Fatalf("чужой профиль не показывает оформление: %v", other)
+	}
+
+	// Баннер: загрузка, отдача файла, удаление.
+	img := image.NewRGBA(image.Rect(0, 0, 40, 20))
+	for x := 0; x < 40; x++ {
+		for y := 0; y < 20; y++ {
+			img.Set(x, y, color.RGBA{uint8(x * 6), uint8(y * 12), 90, 255})
+		}
+	}
+	var imgBuf bytes.Buffer
+	if err := png.Encode(&imgBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("banner", "banner.png")
+	fw.Write(imgBuf.Bytes())
+	mw.Close()
+	req, _ := http.NewRequest("POST", e.http.URL+"/api/me/banner", &mp)
+	req.Header.Set("Authorization", "Bearer "+founderTok)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("загрузка баннера: %v, статус %d", err, resp.StatusCode)
+	}
+	var bOut map[string]any
+	json.NewDecoder(resp.Body).Decode(&bOut)
+	resp.Body.Close()
+	bURL, _ := bOut["banner_url"].(string)
+	if bURL == "" {
+		t.Fatal("banner_url пуст")
+	}
+	bresp, err := http.Get(e.http.URL + bURL)
+	if err != nil || bresp.StatusCode != 200 {
+		t.Fatalf("баннер не отдаётся: %v", err)
+	}
+	bcfg, _, err := image.DecodeConfig(bresp.Body)
+	bresp.Body.Close()
+	if err != nil || bcfg.Width != 960 || bcfg.Height != 320 {
+		t.Fatalf("баннер должен быть 960×320, получено %dx%d (%v)", bcfg.Width, bcfg.Height, err)
+	}
+	e.doJSON("DELETE", "/api/me/banner", nil, founderTok, 200)
+	me = e.doJSON("GET", "/api/me", nil, founderTok, 200)
+	if me["banner_url"] != "" {
+		t.Fatalf("баннер не удалён: %v", me)
+	}
+
+	// Событие user.updated доходит до других пользователей в реальном времени.
+	bWS := e.wsConnect(bobTok)
+	e.doJSON("PATCH", "/api/me", map[string]any{"status": "На связи"}, founderTok, 200)
+	ev := expectEvent(t, bWS, "user.updated")
+	d := dataOf(ev)
+	if int64(d["id"].(float64)) != founderID || d["status"] != "На связи" || d["founder"] != true {
+		t.Fatalf("user.updated без новых полей: %v", d)
 	}
 }

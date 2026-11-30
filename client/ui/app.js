@@ -37,6 +37,19 @@ function avatarHTML(user, size) {
   return `<div class="${cls}" style="background:${bg}">${esc(initials(user ? user.username : '?'))}</div>`;
 }
 
+// Постоянный бейдж создателя Raut (ник MertBers).
+function founderBadge(u) {
+  return u && u.founder ? `<span class="founder-badge" title="Создатель Raut">${icon('shield', 11)} Owner Raut</span>` : '';
+}
+
+// Баннер карточки профиля: картинка либо акцентный цвет.
+function bannerStyle(u) {
+  if (u && u.banner_url) return `background-image:url('${esc(u.banner_url)}')`;
+  const a = (u && u.accent) || '';
+  if (a) return `background:linear-gradient(120deg, ${esc(a)}, var(--surface-2))`;
+  return '';
+}
+
 function fmtTime(ms) {
   const d = new Date(ms);
   const now = new Date();
@@ -319,8 +332,8 @@ function renderUserPanel() {
   p.innerHTML = `
     ${avatarHTML(S.me, 32)}
     <div class="u-info" data-action="profile" title="Открыть профиль">
-      <div class="u-name">${esc(S.me.username)}</div>
-      <div class="u-status">в сети</div>
+      <div class="u-name">${esc(S.me.username)} ${founderBadge(S.me)}</div>
+      <div class="u-status">${S.me.status ? esc(S.me.status) : 'в сети'}</div>
     </div>
     <button class="icon-btn" data-action="profile" title="Профиль и настройки">${icon('settings', 16)}</button>
     <button class="icon-btn" data-action="logout" title="Выйти">${icon('log-out', 16)}</button>`;
@@ -386,6 +399,7 @@ function messageHTML(m) {
       <div class="msg-body">
         <div class="msg-head">
           <span class="msg-author" style="color:${esc(color)}" data-user="${m.author.id}">${mine ? 'Вы' : esc(m.author.username)}</span>
+          ${founderBadge(m.author)}
           <span class="msg-time">${fmtTime(m.created_at)}</span>
         </div>
         <div class="msg-text">${esc(m.content)}</div>
@@ -507,6 +521,7 @@ function renderMembers() {
         <div class="av-wrap">${avatarHTML(m.user, 32)}${m.online ? '<span class="online-dot"></span>' : ''}</div>
         <span class="m-name" style="color:${esc(roleColorFor(m.user.id))}">${esc(m.user.username)}</span>
         ${muted ? '<span class="m-badge" title="В муте">' + icon('mic-off', 14) + '</span>' : ''}
+        ${m.user.founder ? '<span class="m-badge founder" title="Owner Raut — создатель приложения">' + icon('shield', 14) + '</span>' : ''}
         ${owner ? '<span class="m-badge owner" title="Владелец сервера">' + icon('crown', 14) + '</span>' : ''}
       </div>`;
   };
@@ -1081,12 +1096,15 @@ function memberModal(uid) {
   }
 
   openModal('Профиль участника', `
-    <div class="member-card-head">
-      ${avatarHTML(u, 80)}
-      <div>
-        <div class="mc-name" style="color:${esc(roleColorFor(uid))}">${esc(u.username)} ${owner ? icon('crown', 18) : ''} ${muted ? icon('mic-off', 16) : ''}</div>
+    <div class="profile-card">
+      <div class="pc-banner" style="${bannerStyle(u)}"></div>
+      <div class="pc-body">
+        <div class="pc-ava">${avatarHTML(u, 80)}</div>
+        <div class="mc-name" style="color:${esc(roleColorFor(uid))}">${esc(u.username)} ${founderBadge(u)} ${owner ? icon('crown', 18) : ''} ${muted ? icon('mic-off', 16) : ''}</div>
+        ${u.status ? `<div class="pc-status">${esc(u.status)}</div>` : ''}
         <div class="mc-sub"><span class="pres-dot ${m.online ? 'on' : ''}"></span> ${m.online ? 'в сети' : 'не в сети'} · на сервере с ${fmtDate(m.joined_at)}</div>
         <div class="chips">${roleChips || '<span class="chip">Участник</span>'}</div>
+        ${u.bio ? `<div class="pc-bio">${esc(u.bio)}</div>` : ''}
       </div>
     </div>
     ${actions || (owner ? '<p class="modal-text">Это владелец сервера.</p>' : '')}`, {
@@ -1148,26 +1166,44 @@ function memberModal(uid) {
 
 function profileModal() {
   const u = S.me;
+  const ACCENTS = ['#d0404b', '#e07b39', '#d9a441', '#46b07c', '#3aa6a0', '#4a7fd4', '#7a5fd0', '#c2559d'];
+  let accent = u.accent || '';
   openModal('Мой профиль', `
-    <div class="member-card-head">
-      <div id="p-ava">${avatarHTML(u, 80)}</div>
-      <div>
-        <div class="mc-name">${esc(u.username)}</div>
+    <div class="profile-card">
+      <div class="pc-banner" id="p-banner" style="${bannerStyle(u)}"></div>
+      <div class="pc-body">
+        <div class="pc-ava" id="p-ava">${avatarHTML(u, 80)}</div>
+        <div class="mc-name" id="p-name-preview">${esc(u.username)} ${founderBadge(u)}</div>
+        <div class="pc-status" id="p-status-preview">${esc(u.status || '')}</div>
         <div class="mc-sub">В Raut с ${fmtDate(u.created_at)}</div>
-        <label class="btn small secondary" style="margin-top:8px;cursor:pointer">
-          Загрузить аватар<input type="file" id="p-file" accept="image/png,image/jpeg,image/gif" style="display:none">
-        </label>
       </div>
     </div>
+    <div class="section-title">Оформление профиля</div>
+    <div class="mod-actions" style="margin-bottom:12px">
+      <label class="btn small secondary" style="cursor:pointer">${icon('user', 14)} Аватар<input type="file" id="p-file" accept="image/png,image/jpeg,image/gif" style="display:none"></label>
+      <label class="btn small secondary" style="cursor:pointer">${icon('image', 14)} Баннер<input type="file" id="p-banner-file" accept="image/png,image/jpeg,image/gif" style="display:none"></label>
+      <button class="btn small secondary" data-x="del-banner" ${u.banner_url ? '' : 'disabled'}>Убрать баннер</button>
+    </div>
+    <div class="field"><label>Статус — короткая строка под ником (до 80 символов)</label>
+      <input type="text" id="p-status" maxlength="80" placeholder="Например: Работаю над проектом" value="${esc(u.status || '')}"></div>
+    <div class="field"><label>О себе (до 300 символов)</label>
+      <textarea id="p-bio" maxlength="300" rows="3" placeholder="Пара слов о себе — будут видны в вашем профиле">${esc(u.bio || '')}</textarea></div>
+    <div class="field"><label>Акцентный цвет профиля</label>
+      <div class="accent-swatches" id="p-accents">
+        <button class="swatch ${!accent ? 'on' : ''}" data-accent="" style="background:var(--surface-2)" title="Без цвета"></button>
+        ${ACCENTS.map((c) => `<button class="swatch ${accent === c ? 'on' : ''}" data-accent="${c}" style="background:${c}" title="${c}"></button>`).join('')}
+        <input type="color" class="color-input" id="p-accent-custom" value="${accent || '#d0404b'}" title="Свой цвет">
+      </div></div>
+    <button class="btn" data-x="save-profile">${icon('check', 15)} Сохранить профиль</button>
     <div class="section-title">Ник</div>
-    <div style="display:flex;gap:8px">
-      <input type="text" id="p-name" maxlength="32" value="${esc(u.username)}" style="flex:1;background:#1b1212;border:1px solid var(--border);border-radius:6px;padding:10px 12px">
+    <div class="form-row">
+      <input type="text" id="p-name" maxlength="32" value="${esc(u.username)}">
       <button class="btn" data-x="save-name">Сохранить</button>
     </div>
     <div class="section-title">Смена пароля</div>
-    <div class="field"><input type="password" id="p-cur" placeholder="Текущий пароль" style="background:#1b1212;border:1px solid var(--border);border-radius:6px;padding:10px 12px;width:100%"></div>
-    <div style="display:flex;gap:8px">
-      <input type="password" id="p-new" placeholder="Новый пароль (мин. 8 символов)" style="flex:1;background:#1b1212;border:1px solid var(--border);border-radius:6px;padding:10px 12px">
+    <div class="field"><input type="password" id="p-cur" placeholder="Текущий пароль"></div>
+    <div class="form-row">
+      <input type="password" id="p-new" placeholder="Новый пароль (мин. 8 символов)">
       <button class="btn" data-x="save-pass">Сменить</button>
     </div>
     <div class="section-title">Мои данные (152-ФЗ)</div>
@@ -1178,6 +1214,13 @@ function profileModal() {
       <button class="btn small danger" data-x="delete-me">Удалить аккаунт</button>
     </div>`, {
     onMount(ov) {
+      const refreshPreview = () => {
+        ov.querySelector('#p-banner').style.cssText = bannerStyle({ banner_url: S.me.banner_url, accent });
+        ov.querySelector('#p-ava').innerHTML = avatarHTML(S.me, 80);
+        ov.querySelector('#p-status-preview').textContent = ov.querySelector('#p-status').value;
+        ov.querySelector('[data-x=del-banner]').disabled = !S.me.banner_url;
+      };
+      ov.querySelector('#p-status').addEventListener('input', refreshPreview);
       ov.querySelector('#p-file').onchange = async (e) => {
         const file = e.target.files[0];
         if (!file) return;
@@ -1187,17 +1230,60 @@ function profileModal() {
         try {
           const res = await apiUpload('/api/me/avatar', fd);
           S.me.avatar_url = res.avatar_url;
-          ov.querySelector('#p-ava').innerHTML = avatarHTML(S.me, 80);
+          refreshPreview();
           renderUserPanel();
           toast('Аватар обновлён', 'ok');
         } catch (err) { toast(err.message, 'error'); }
       };
+      ov.querySelector('#p-banner-file').onchange = async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024) { toast('Файл больше 2 МБ', 'error'); return; }
+        const fd = new FormData();
+        fd.append('banner', file);
+        try {
+          const res = await apiUpload('/api/me/banner', fd);
+          S.me.banner_url = res.banner_url;
+          refreshPreview();
+          toast('Баннер обновлён', 'ok');
+        } catch (err) { toast(err.message, 'error'); }
+      };
+      ov.querySelector('[data-x=del-banner]').onclick = async () => {
+        try {
+          await api('DELETE', '/api/me/banner');
+          S.me.banner_url = '';
+          refreshPreview();
+          toast('Баннер убран', 'ok');
+        } catch (err) { toast(err.message, 'error'); }
+      };
+      const setAccent = (c) => {
+        accent = c;
+        ov.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('on', s.dataset.accent === c));
+        if (c) ov.querySelector('#p-accent-custom').value = c;
+        refreshPreview();
+      };
+      ov.querySelectorAll('.swatch').forEach((s) => { s.onclick = () => setAccent(s.dataset.accent); });
+      ov.querySelector('#p-accent-custom').addEventListener('input', (e) => setAccent(e.target.value));
+      ov.querySelector('[data-x=save-profile]').onclick = async () => {
+        try {
+          const nu = await api('PATCH', '/api/me', {
+            bio: ov.querySelector('#p-bio').value,
+            status: ov.querySelector('#p-status').value,
+            accent,
+          });
+          Object.assign(S.me, nu);
+          cacheUser(S.me);
+          renderUserPanel();
+          refreshPreview();
+          toast('Профиль сохранён', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      };
       ov.querySelector('[data-x=save-name]').onclick = async () => {
         try {
           const nu = await api('PATCH', '/api/me', { username: ov.querySelector('#p-name').value.trim() });
-          S.me.username = nu.username;
+          Object.assign(S.me, nu);
           renderUserPanel();
-          closeModal();
+          ov.querySelector('#p-name-preview').innerHTML = esc(S.me.username) + ' ' + founderBadge(S.me);
           toast('Ник изменён', 'ok');
         } catch (e) { toast(e.message, 'error'); }
       };
@@ -1225,7 +1311,7 @@ function profileModal() {
         } catch (e) { toast(e.message, 'error'); }
       };
       ov.querySelector('[data-x=delete-me]').onclick = () => {
-        confirmModal('Удалить аккаунт?', 'Ник, пароль и аватар будут стёрты, сообщения обезличены. Это действие необратимо.', async () => {
+        confirmModal('Удалить аккаунт?', 'Ник, пароль, аватар и оформление профиля будут стёрты, сообщения обезличены. Это действие необратимо.', async () => {
           await api('DELETE', '/api/me');
           closeModal();
           logoutLocal();
@@ -1386,8 +1472,7 @@ function handleEvent(ev) {
     case 'user.updated': {
       cacheUser(d);
       if (S.me && d.id === S.me.id) {
-        S.me.username = d.username;
-        S.me.avatar_url = d.avatar_url;
+        Object.assign(S.me, d);
         renderUserPanel();
       }
       if (S.detail) {

@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS users (
 	username_lower TEXT NOT NULL UNIQUE,
 	password_hash TEXT NOT NULL DEFAULT '',
 	avatar TEXT NOT NULL DEFAULT '',
+	bio TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT '',
+	accent TEXT NOT NULL DEFAULT '',
+	banner TEXT NOT NULL DEFAULT '',
 	consent_at INTEGER NOT NULL DEFAULT 0,
 	consent_version TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
@@ -132,6 +136,19 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("создание схемы: %w", err)
 	}
+	// Миграция старых баз: добавляем колонки профиля, если их ещё нет.
+	for _, col := range []string{
+		`bio TEXT NOT NULL DEFAULT ''`,
+		`status TEXT NOT NULL DEFAULT ''`,
+		`accent TEXT NOT NULL DEFAULT ''`,
+		`banner TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := db.Exec(`ALTER TABLE users ADD COLUMN ` + col); err != nil &&
+			!strings.Contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, fmt.Errorf("миграция профиля: %w", err)
+		}
+	}
 	st := &Store{db: db}
 	if _, err := db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, nowMs()); err != nil {
 		db.Close()
@@ -147,27 +164,41 @@ func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
 	var deleted int
 	var uname string
-	err := row.Scan(&u.ID, &uname, &u.PasswordHash, &u.Avatar, &u.ConsentAt, &u.ConsentVer, &u.CreatedAt, &deleted)
+	err := row.Scan(&u.ID, &uname, &u.PasswordHash, &u.Avatar, &u.Bio, &u.Status, &u.Accent, &u.Banner,
+		&u.ConsentAt, &u.ConsentVer, &u.CreatedAt, &deleted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	finishUser(u, uname, deleted)
+	return u, nil
+}
+
+// finishUser заполняет публичные поля после сканирования строки users.
+func finishUser(u *User, uname string, deleted int) {
 	u.Deleted = deleted != 0
 	if u.Deleted {
 		u.Username = "Удалённый аккаунт"
 		u.Avatar = ""
+		u.Bio = ""
+		u.Status = ""
+		u.Accent = ""
+		u.Banner = ""
 	} else {
 		u.Username = uname
+		u.Founder = strings.EqualFold(uname, FounderName)
 	}
 	if u.Avatar != "" {
 		u.AvatarURL = "/avatars/" + u.Avatar
 	}
-	return u, nil
+	if u.Banner != "" {
+		u.BannerURL = "/avatars/" + u.Banner
+	}
 }
 
-const userCols = `id, username, password_hash, avatar, consent_at, consent_version, created_at, deleted`
+const userCols = `id, username, password_hash, avatar, bio, status, accent, banner, consent_at, consent_version, created_at, deleted`
 
 // CreateUser создаёт пользователя (согласие на обработку ПДн обязательно).
 func (st *Store) CreateUser(username, passHash, consentVer string) (*User, error) {
@@ -238,6 +269,19 @@ func (st *Store) UpdateAvatar(id int64, file string) error {
 	return err
 }
 
+// UpdateProfile сохраняет оформление профиля: «о себе», статус, акцентный цвет.
+func (st *Store) UpdateProfile(id int64, bio, status, accent string) error {
+	_, err := st.db.Exec(`UPDATE users SET bio = ?, status = ?, accent = ? WHERE id = ? AND deleted = 0`,
+		bio, status, accent, id)
+	return err
+}
+
+// UpdateBanner запоминает файл баннера профиля.
+func (st *Store) UpdateBanner(id int64, file string) error {
+	_, err := st.db.Exec(`UPDATE users SET banner = ? WHERE id = ?`, file, id)
+	return err
+}
+
 // AnonymizeUser обезличивает аккаунт (право на удаление по 152-ФЗ):
 // ник, пароль и аватар стираются, сообщения остаются без автора.
 func (st *Store) AnonymizeUser(id int64) error {
@@ -246,7 +290,8 @@ func (st *Store) AnonymizeUser(id int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE users SET username = ?, username_lower = ?, password_hash = '', avatar = '', deleted = 1 WHERE id = ?`,
+	if _, err := tx.Exec(`UPDATE users SET username = ?, username_lower = ?, password_hash = '',
+		avatar = '', bio = '', status = '', accent = '', banner = '', deleted = 1 WHERE id = ?`,
 		fmt.Sprintf("Удалённый аккаунт %d", id), fmt.Sprintf("deleted_%d", id), id); err != nil {
 		return err
 	}
@@ -449,20 +494,12 @@ func (st *Store) Members(guildID int64) ([]Member, error) {
 		var uname string
 		u := &User{}
 		if err := rows.Scan(&m.UserID, &m.JoinedAt, &m.MutedUntil,
-			&u.ID, &uname, &u.PasswordHash, &u.Avatar, &u.ConsentAt, &u.ConsentVer, &u.CreatedAt, &deleted); err != nil {
+			&u.ID, &uname, &u.PasswordHash, &u.Avatar, &u.Bio, &u.Status, &u.Accent, &u.Banner,
+			&u.ConsentAt, &u.ConsentVer, &u.CreatedAt, &deleted); err != nil {
 			return nil, err
 		}
 		_ = uid
-		u.Deleted = deleted != 0
-		if u.Deleted {
-			u.Username = "Удалённый аккаунт"
-			u.Avatar = ""
-		} else {
-			u.Username = uname
-		}
-		if u.Avatar != "" {
-			u.AvatarURL = "/avatars/" + u.Avatar
-		}
+		finishUser(u, uname, deleted)
 		m.User = u
 		m.RoleIDs = []int64{}
 		out = append(out, m)

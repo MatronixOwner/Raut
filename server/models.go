@@ -5,17 +5,28 @@ package server
 
 // User — пользователь. Храним минимум персональных данных (152-ФЗ):
 // ник, хеш пароля, аватар и факт согласия на обработку ПДн. Email не собираем.
+// Профиль можно оформить: статус, «о себе», акцентный цвет и баннер.
 type User struct {
 	ID           int64  `json:"id"`
 	Username     string `json:"username"`
 	AvatarURL    string `json:"avatar_url"`
+	Bio          string `json:"bio"`
+	Status       string `json:"status"`
+	Accent       string `json:"accent"`
+	BannerURL    string `json:"banner_url"`
+	Founder      bool   `json:"founder"`
 	CreatedAt    int64  `json:"created_at"`
 	Deleted      bool   `json:"deleted"`
 	Avatar       string `json:"-"`
+	Banner       string `json:"-"`
 	PasswordHash string `json:"-"`
 	ConsentAt    int64  `json:"-"`
 	ConsentVer   string `json:"-"`
 }
+
+// FounderName — ник создателя Raut. Владелец этого ника получает
+// постоянный бейдж «Owner Raut» во всех профилях и списках участников.
+const FounderName = "MertBers"
 
 // Guild — сервер (гильдия).
 type Guild struct {

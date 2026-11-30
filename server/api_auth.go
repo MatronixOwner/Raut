@@ -2,7 +2,10 @@ package server
 
 import (
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // handleRegister — регистрация. Согласие на обработку ПДн обязательно (152-ФЗ).
@@ -84,25 +87,66 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, u *User) {
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request, u *User) {
 	writeJSON(w, 200, map[string]any{
 		"id": u.ID, "username": u.Username, "avatar_url": u.AvatarURL,
+		"bio": u.Bio, "status": u.Status, "accent": u.Accent, "banner_url": u.BannerURL,
+		"founder": u.Founder,
 		"created_at": u.CreatedAt, "consent_at": u.ConsentAt, "consent_version": u.ConsentVer,
 	})
 }
 
-// handleUpdateMe — смена ника.
+// handleUpdateMe — смена ника и оформление профиля (статус, «о себе», цвет).
+// Все поля необязательные: отсутствующее поле не меняется.
 func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request, u *User) {
 	var req struct {
-		Username string `json:"username"`
+		Username *string `json:"username"`
+		Bio      *string `json:"bio"`
+		Status   *string `json:"status"`
+		Accent   *string `json:"accent"`
 	}
 	if !readJSON(w, r, &req) {
 		return
 	}
-	if !validUsername(req.Username) {
-		fail(w, 400, "Ник: от 3 до 32 символов, буквы, цифры, знаки _ . -")
-		return
+	if req.Username != nil {
+		if !validUsername(*req.Username) {
+			fail(w, 400, "Ник: от 3 до 32 символов, буквы, цифры, знаки _ . -")
+			return
+		}
+		if err := s.db.UpdateUsername(u.ID, *req.Username); err != nil {
+			failErr(w, err)
+			return
+		}
 	}
-	if err := s.db.UpdateUsername(u.ID, req.Username); err != nil {
-		failErr(w, err)
-		return
+	if req.Bio != nil || req.Status != nil || req.Accent != nil {
+		full, err := s.db.UserByID(u.ID)
+		if err != nil {
+			failErr(w, err)
+			return
+		}
+		bio, status, accent := full.Bio, full.Status, full.Accent
+		if req.Bio != nil {
+			bio = strings.TrimSpace(*req.Bio)
+			if utf8.RuneCountInString(bio) > 300 {
+				fail(w, 400, "«О себе»: не более 300 символов")
+				return
+			}
+		}
+		if req.Status != nil {
+			status = strings.TrimSpace(*req.Status)
+			if utf8.RuneCountInString(status) > 80 {
+				fail(w, 400, "Статус: не более 80 символов")
+				return
+			}
+		}
+		if req.Accent != nil {
+			accent = strings.TrimSpace(*req.Accent)
+			if accent != "" && !accentRe.MatchString(accent) {
+				fail(w, 400, "Цвет: формат #RRGGBB, например #d0404b")
+				return
+			}
+		}
+		if err := s.db.UpdateProfile(u.ID, bio, status, accent); err != nil {
+			failErr(w, err)
+			return
+		}
 	}
 	nu, err := s.db.UserByID(u.ID)
 	if err != nil {
@@ -112,6 +156,8 @@ func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request, u *User)
 	s.hub.sendToAll(Event{Type: "user.updated", Data: nu})
 	writeJSON(w, 200, nu)
 }
+
+var accentRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 // handleChangePassword — смена пароля (требуется текущий).
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request, u *User) {
@@ -204,6 +250,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request, u *User) {
 		"exported_at": nowMs(),
 		"user": map[string]any{
 			"id": u.ID, "username": u.Username, "avatar_url": u.AvatarURL,
+			"bio": u.Bio, "status": u.Status, "accent": u.Accent, "banner_url": u.BannerURL,
 			"created_at": u.CreatedAt, "consent_at": u.ConsentAt, "consent_version": u.ConsentVer,
 		},
 		"guilds":   guilds,
