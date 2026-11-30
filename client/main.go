@@ -30,7 +30,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-var version = "0.4.0"
+var version = "0.4.1"
 
 func main() {
 	var (
@@ -114,7 +114,7 @@ func main() {
 			// отдаёт устаревший интерфейс. Заменяем её собой, чтобы пользователь
 			// увидел актуальное приложение, а не прошлую сборку.
 			logger.Printf("Обнаружен старый Raut %s — заменяю на %s", oldVer, version)
-			replaceOldRaut(logger)
+			replaceOldRaut(logger, *port)
 			for i := 0; i < 40; i++ {
 				time.Sleep(250 * time.Millisecond)
 				ln, err = net.Listen("tcp", addr)
@@ -123,9 +123,23 @@ func main() {
 				}
 			}
 			if err != nil {
-				fatal(fmt.Sprintf("Не удалось заменить старый Raut (%s).\nЗакройте процесс raut.exe в Диспетчере задач (Ctrl+Shift+Esc) и запустите снова.\n\n%s", oldVer, err.Error()))
+				// Не смогли освободить основной порт — всё равно запускаемся на
+				// свободном, чтобы пользователь гарантированно увидел новый интерфейс.
+				logger.Printf("Порт %d не освободился — подбираю свободный порт", *port)
+				for p := *port + 1; p <= *port+60; p++ {
+					ln, err = net.Listen("tcp", fmt.Sprintf("%s:%d", *host, p))
+					if err == nil {
+						*port = p
+						break
+					}
+				}
+				if err != nil {
+					fatal(fmt.Sprintf("Не удалось запустить Raut: порт %d занят старым процессом.\nЗакройте raut.exe в Диспетчере задач (Ctrl+Shift+Esc) и запустите снова.\n\n%s", *port, err.Error()))
+				}
+				logger.Printf("Запускаюсь на запасном порту %d (старый сервер не удалось остановить)", *port)
+			} else {
+				logger.Printf("Старый Raut остановлен, порт %d свободен", *port)
 			}
-			logger.Printf("Старый Raut остановлен, порт %d свободен", *port)
 		} else {
 			fatal(fmt.Sprintf("Не удалось занять порт %d.\nВозможно, порт занят другой программой.\nЗапустите с другим портом: raut.exe --port 8331\n\n%s", *port, err.Error()))
 		}

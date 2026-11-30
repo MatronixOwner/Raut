@@ -162,6 +162,7 @@ a { color: var(--crimson-hi); }
   display: flex; align-items: center; gap: 8px;
 }
 #sidebar-foot .foot-orn { color: var(--crimson-hi); font-size: 14px; }
+#sidebar-foot .foot-ver { margin-left: auto; color: var(--gold); font-weight: 600; letter-spacing: .3px; }
 
 /* ---------- Чат ---------- */
 

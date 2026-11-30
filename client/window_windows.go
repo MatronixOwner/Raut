@@ -54,7 +54,7 @@ func runDesktopWindow(url, dataPath string, logger *log.Logger, stop <-chan os.S
 		AutoFocus: true,
 		DataPath:  dataPath,
 		WindowOptions: webview2.WindowOptions{
-			Title:  "Raut — чат для своих",
+			Title:  "Raut — чат для своих · v" + version,
 			Width:  1280,
 			Height: 840,
 			Center: true,
