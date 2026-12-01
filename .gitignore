@@ -8,6 +8,9 @@ dist/
 download/*
 !download/raut.exe
 !download/raut.exe.sha256
+!download/WebView2Loader.dll
+!download/WebView2Loader.dll.sha256
+!download/raut-windows-amd64.zip
 
 # Данные работающего сервера
 *.db
