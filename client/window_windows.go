@@ -5,6 +5,7 @@ package main
 import (
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 
 	"github.com/jchv/go-webview2"
@@ -35,6 +36,19 @@ func webview2Available() bool {
 	return false
 }
 
+// loaderDLLNextToExe проверяет, что официальная WebView2Loader.dll лежит рядом
+// с raut.exe. DLL распространяется отдельным файлом (подписана Microsoft):
+// встраивать её в exe и грузить из памяти нельзя — антивирусы принимают такой
+// паттерн за вирус. Без DLL окно приложения недоступно → откроется браузер.
+func loaderDLLNextToExe() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(filepath.Dir(exe), "WebView2Loader.dll"))
+	return err == nil
+}
+
 // runDesktopWindow открывает НАТИВНОЕ окно приложения: без адресной строки,
 // со своей иконкой в заголовке и панели задач (ресурс 32512 в exe).
 // dataPath — каталог профиля WebView2 (у каждого экземпляра свой).
@@ -43,6 +57,10 @@ func webview2Available() bool {
 func runDesktopWindow(url, dataPath string, logger *log.Logger, stop <-chan os.Signal) bool {
 	if !webview2Available() {
 		logger.Printf("WebView2 не найден — открываю в браузере как запасной вариант")
+		return false
+	}
+	if !loaderDLLNextToExe() {
+		logger.Printf("Рядом с raut.exe нет WebView2Loader.dll — открываю в браузере. Скачайте ZIP и держите exe и dll в одной папке.")
 		return false
 	}
 	// Окно и цикл сообщений должны жить на одном потоке ОС.

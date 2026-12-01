@@ -24,6 +24,13 @@ LAUNCH_TXT = """Raut — чат для своих
 ====================
 
 Как запустить:
+0. Распакуйте ОБА файла (raut.exe и WebView2Loader.dll) в одну папку.
+   WebView2Loader.dll — официальный компонент Microsoft (подписан) для окна
+   приложения; без него Raut откроется в браузере, а не в окне.
+   Если Windows Defender ругнулся на скачанный файл — это ложное срабатывание
+   на неподписанное приложение: «Безопасность Windows» → «Защита от вирусов и
+   угроз» → «Журнал защиты» → «Восстановить», затем добавьте папку с Raut
+   в исключения. Подробности — в README.md, раздел «Антивирус».
 1. Дважды щёлкните raut.exe.
 2. Откроется ОКНО ПРИЛОЖЕНИЯ «Raut — чат для своих» с красной иконкой R.
    Внутри работает ваш локальный сервер (http://127.0.0.1:8330).
@@ -91,7 +98,10 @@ def main() -> None:
         env["GOFLAGS"] = "-mod=vendor"  # полностью офлайн-сборка
         print("Зависимости: vendor/ (сборка без сети)")
 
-    ldflags = f"-s -w -H windowsgui -X main.version={args.version}"
+    # Без -s -w: «голый» ужатый Go-бинарник чаще попадает под эвристики
+    # антивирусов (Wacatac и т.п.). Символы и отладочные данные оставляем —
+    # exe больше, зато выглядит как обычное приложение, а не упаковщик.
+    ldflags = f"-H windowsgui -X main.version={args.version}"
     exe = DIST / "raut.exe"
     cmd = [go, "build", "-trimpath", "-ldflags", ldflags, "-o", str(exe), "./client"]
     print("Сборка:", " ".join(cmd))
@@ -108,6 +118,16 @@ def main() -> None:
     print(f"SHA-256: {digest}")
     (DIST / "raut.exe.sha256").write_text(f"{digest}  raut.exe\n", encoding="utf-8")
 
+    # Официальная WebView2Loader.dll (подписана Microsoft) — рядом с exe.
+    # В exe её НЕ встраиваем: загрузка DLL из памяти — паттерн, на который
+    # ругаются антивирусы. Без DLL окно приложения недоступно (будет браузер).
+    dll_src = ROOT / "assets" / "WebView2Loader.dll"
+    if dll_src.exists():
+        shutil.copyfile(dll_src, DIST / "WebView2Loader.dll")
+        dll_digest = hashlib.sha256((DIST / "WebView2Loader.dll").read_bytes()).hexdigest()
+        print(f"Готово: {DIST / 'WebView2Loader.dll'} (подписана Microsoft)")
+        (DIST / "WebView2Loader.dll.sha256").write_text(f"{dll_digest}  WebView2Loader.dll\n", encoding="utf-8")
+
     if args.linux:
         out = DIST / "raut-linux"
         cmd = [go, "build", "-trimpath", "-ldflags", f"-s -w -X main.version={args.version}", "-o", str(out), "./client"]
@@ -118,6 +138,8 @@ def main() -> None:
         zpath = DIST / "raut-windows-amd64.zip"
         with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
             z.write(exe, "raut.exe")
+            if (DIST / "WebView2Loader.dll").exists():
+                z.write(DIST / "WebView2Loader.dll", "WebView2Loader.dll")
             z.writestr("ЗАПУСК.txt", LAUNCH_TXT)
             readme = ROOT / "README.md"
             if readme.exists():
