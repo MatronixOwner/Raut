@@ -66,6 +66,10 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, u *Us
 	if !ok {
 		return
 	}
+	if c.Kind == "voice" {
+		fail(w, 400, "Это голосовая комната — в неё нельзя отправлять сообщения")
+		return
+	}
 	if !s.requirePerm(w, g, u, PermSendMessages) {
 		return
 	}

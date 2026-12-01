@@ -148,6 +148,25 @@ a { color: var(--accent-hover); }
 .channel:hover .ch-edit { opacity: .8; }
 .channel .ch-edit:hover { color: var(--text); }
 
+/* Голосовые комнаты в сайдбаре */
+.channel.voice .hash { color: var(--ok); }
+.channel.voice.active { background: rgba(70,176,124,.14); }
+.channel.voice.active .hash { color: var(--ok); }
+.vc-count { font-size: 11px; color: var(--muted); background: var(--surface-2); border-radius: 9px; padding: 1px 7px; flex: none; }
+.vc-member { display: flex; align-items: center; gap: 7px; margin: 1px 8px 1px 26px; padding: 4px 8px; color: var(--muted); font-size: 12.5px; }
+.vc-member .vc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vc-member .ic { color: var(--muted); flex: none; }
+.ch-empty { margin: 2px 18px 8px; font-size: 12px; color: var(--muted); opacity: .7; }
+
+/* Выбор типа канала */
+.kind-pick { display: flex; gap: 8px; }
+.kind-opt {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 7px;
+  background: var(--bg-2); border: 1px solid var(--border-2); border-radius: 8px;
+  padding: 10px; color: var(--muted); cursor: pointer; font: inherit; font-size: 13.5px;
+}
+.kind-opt.on { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+
 #sidebar-foot {
   flex: none; padding: 9px 14px;
   border-top: 1px solid var(--border);
@@ -493,6 +512,71 @@ a { color: var(--accent-hover); }
 .swatch { width: 26px; height: 26px; border-radius: 7px; border: 2px solid transparent; cursor: pointer; padding: 0; }
 .swatch.on { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg); }
 .swatch-custom { width: 26px; height: 26px; padding: 0; border: 1px dashed var(--border-2); border-radius: 7px; background: none; cursor: pointer; }
+
+/* ---------- Голосовая комната (окно как в Discord) ---------- */
+
+#voice-root { position: fixed; inset: 0; z-index: 200; background: #0a0b0d; }
+#voice-root.hidden { display: none; }
+.vr-window { display: flex; flex-direction: column; height: 100%; }
+.vr-top {
+  display: flex; align-items: center; gap: 12px; padding: 12px 18px;
+  border-bottom: 1px solid var(--border); background: var(--surface);
+}
+.vr-title { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 15px; }
+.vr-title .ic { color: var(--ok); }
+.vr-count { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; }
+.vr-top .icon-btn { margin-left: auto; }
+
+.vr-grid {
+  flex: 1; display: grid; gap: 14px; padding: 22px;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  align-content: center; overflow: auto;
+}
+.vr-grid.solo { grid-template-columns: minmax(300px, 720px); justify-content: center; }
+.vr-tile {
+  position: relative; border-radius: 14px; overflow: hidden; aspect-ratio: 16 / 10;
+  background: radial-gradient(120% 120% at 50% 0%, #2a2130 0%, #17131c 70%);
+  border: 1px solid var(--border); display: grid; place-items: center; min-height: 160px;
+}
+.vr-tile.sharing { background: #000; }
+.vr-ava { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+.vr-ava-letter { display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 34px; }
+.vr-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.vr-name {
+  position: absolute; left: 10px; bottom: 10px; display: flex; align-items: center; gap: 6px;
+  background: rgba(0,0,0,.6); border-radius: 7px; padding: 4px 9px; font-size: 12.5px; font-weight: 600;
+}
+.vr-name .ic { color: var(--muted); }
+
+.vr-stage { flex: 1; display: flex; flex-direction: column; gap: 12px; padding: 18px; min-height: 0; }
+.vr-main { flex: 1; min-height: 0; }
+.vr-main .vr-tile { width: 100%; height: 100%; aspect-ratio: auto; }
+.vr-strip { display: flex; gap: 12px; overflow-x: auto; flex: none; }
+.vr-strip .vr-tile { width: 200px; aspect-ratio: 16 / 10; flex: none; }
+.vr-strip .vr-ava { width: 56px; height: 56px; font-size: 20px; }
+
+.vr-bar {
+  display: flex; align-items: center; justify-content: center; gap: 12px;
+  padding: 16px; background: var(--surface); border-top: 1px solid var(--border);
+}
+.vr-btn {
+  width: 52px; height: 52px; border-radius: 14px; border: 1px solid var(--border-2);
+  background: var(--surface-2); color: var(--text); display: grid; place-items: center; cursor: pointer;
+}
+.vr-btn:hover { border-color: var(--muted); }
+.vr-btn.danger { background: rgba(208,64,75,.18); border-color: var(--accent); color: var(--accent); }
+.vr-btn.on { background: rgba(70,176,124,.18); border-color: var(--ok); color: var(--ok); }
+.vr-btn.leave { background: var(--accent); border-color: var(--accent); color: #fff; }
+.vr-btn:disabled { opacity: .4; cursor: not-allowed; }
+
+#voice-mini {
+  position: fixed; left: 16px; bottom: 16px; z-index: 180; display: flex; align-items: center; gap: 6px;
+  background: var(--surface-2); border: 1px solid var(--ok); border-radius: 12px; padding: 8px 12px;
+  box-shadow: 0 14px 36px rgba(0,0,0,.5);
+}
+#voice-mini .vm-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; margin-right: 6px; }
+#voice-mini .vm-title .ic { color: var(--ok); }
+#voice-mini .vm-leave { color: var(--accent); }
 
 /* ---------- Небольшие экраны ---------- */
 

@@ -312,9 +312,12 @@ function renderSidebar() {
       <button class="icon-btn" data-action="invite" title="Пригласить на сервер">${icon('link', 15)} пригласить</button>
       ${canSettings ? '<button class="icon-btn" data-action="settings" title="Настройки сервера">' + icon('settings', 15) + ' настройки</button>' : ''}
     </div>`;
-  let html = `<div class="ch-section"><span>Каналы</span>
+  const textChs = S.detail.channels.filter((c) => c.kind !== 'voice');
+  const voiceChs = S.detail.channels.filter((c) => c.kind === 'voice');
+  const myVoice = window.RautVoice ? window.RautVoice.channelId() : null;
+  let html = `<div class="ch-section"><span>Текстовые каналы</span>
     ${canManage ? '<button data-action="new-channel" title="Создать канал">' + icon('plus', 15) + '</button>' : ''}</div>`;
-  for (const c of S.detail.channels) {
+  for (const c of textChs) {
     html += `
       <div class="channel ${c.id === S.channelId ? 'active' : ''}" data-channel="${c.id}">
         <span class="hash">${icon('hash', 16)}</span>
@@ -322,6 +325,27 @@ function renderSidebar() {
         ${S.unreadChannels.has(c.id) ? '<span class="unread-dot"></span>' : ''}
         ${canManage ? `<button class="ch-edit" data-edit-channel="${c.id}" title="Переименовать канал">${icon('edit', 14)}</button>` : ''}
       </div>`;
+  }
+  html += `<div class="ch-section"><span>Голосовые комнаты</span>
+    ${canManage ? '<button data-action="new-voice" title="Создать голосовую комнату">' + icon('plus', 15) + '</button>' : ''}</div>`;
+  if (!voiceChs.length) {
+    html += '<div class="ch-empty">Пока нет голосовых комнат</div>';
+  }
+  for (const c of voiceChs) {
+    const inThis = myVoice === c.id;
+    const people = S.voice[c.id] || [];
+    html += `
+      <div class="channel voice ${inThis ? 'active' : ''}" data-voice="${c.id}" title="Нажмите, чтобы войти в голосовую комнату">
+        <span class="hash">${icon('volume-2', 16)}</span>
+        <span class="ch-name">${esc(c.name)}</span>
+        ${people.length ? `<span class="vc-count">${people.length}</span>` : ''}
+        ${canManage ? `<button class="ch-edit" data-edit-channel="${c.id}" title="Переименовать комнату">${icon('edit', 14)}</button>` : ''}
+      </div>`;
+    for (const p of people) {
+      html += `<div class="vc-member">${avatarHTML({ id: p.user_id, username: p.username, avatar_url: p.avatar_url }, 28)}
+        <span class="vc-name">${esc(p.username)}</span>
+        ${p.muted ? icon('mic-off', 13) : ''}${p.sharing ? icon('monitor', 13) : ''}</div>`;
+    }
   }
   list.innerHTML = html;
 }
@@ -561,9 +585,12 @@ async function loadGuild() {
   try {
     const d = await api('GET', '/api/guilds/' + S.guildId);
     S.detail = d;
+    S.voice = d.voice || {};
     for (const m of d.members) cacheUser(m.user);
-    if (!d.channels.some((c) => c.id === S.channelId)) {
-      S.channelId = d.channels.length ? d.channels[0].id : null;
+    const cur = d.channels.find((c) => c.id === S.channelId);
+    if (!cur || cur.kind === 'voice') {
+      const firstText = d.channels.find((c) => c.kind !== 'voice');
+      S.channelId = firstText ? firstText.id : null;
     }
     await loadMessages();
     renderAll();
@@ -824,31 +851,46 @@ async function inviteModal() {
   } catch (e) { toast(e.message, 'error'); }
 }
 
-function channelModal(existing) {
+function channelModal(existing, kind) {
   const isEdit = !!existing;
-  openModal(isEdit ? 'Переименовать канал' : 'Создать канал', `
-    <div class="field"><label>Название канала</label>
-      <input type="text" id="c-name" maxlength="64" placeholder="например, флудилка" value="${esc(existing ? existing.name : '')}">
+  const isVoice = isEdit ? existing.kind === 'voice' : kind === 'voice';
+  let selKind = isVoice ? 'voice' : 'text';
+  const title = isEdit ? (isVoice ? 'Переименовать комнату' : 'Переименовать канал')
+    : (isVoice ? 'Создать голосовую комнату' : 'Создать канал');
+  openModal(title, `
+    ${!isEdit ? `<div class="field"><label>Тип</label>
+      <div class="kind-pick">
+        <button class="kind-opt ${selKind === 'text' ? 'on' : ''}" data-kind="text">${icon('hash', 16)} Текстовый</button>
+        <button class="kind-opt ${selKind === 'voice' ? 'on' : ''}" data-kind="voice">${icon('volume-2', 16)} Голосовой</button>
+      </div></div>` : ''}
+    <div class="field"><label>Название</label>
+      <input type="text" id="c-name" maxlength="64" placeholder="${isVoice ? 'например, Голосовой чат' : 'например, флудилка'}" value="${esc(existing ? existing.name : '')}">
       <div class="hint">Пробелы заменяются дефисами, буквы — строчными.</div></div>
     <div class="modal-actions">
-      ${isEdit ? '<button class="btn danger" data-x="del" style="margin-right:auto">Удалить канал</button>' : ''}
+      ${isEdit ? '<button class="btn danger" data-x="del" style="margin-right:auto">Удалить</button>' : ''}
       <button class="btn secondary" data-x="cancel">Отмена</button>
       <button class="btn" data-x="ok">${isEdit ? 'Сохранить' : 'Создать'}</button>
     </div>`, {
     onMount(ov) {
       ov.querySelector('[data-x=cancel]').onclick = closeModal;
+      ov.querySelectorAll('.kind-opt').forEach((b) => {
+        b.onclick = () => {
+          selKind = b.dataset.kind;
+          ov.querySelectorAll('.kind-opt').forEach((x) => x.classList.toggle('on', x.dataset.kind === selKind));
+        };
+      });
       const submit = async () => {
         const name = ov.querySelector('#c-name').value.trim();
-        if (!name) { toast('Введите название канала', 'error'); return; }
+        if (!name) { toast('Введите название', 'error'); return; }
         try {
           if (isEdit) {
             await api('PATCH', '/api/channels/' + existing.id, { name });
-            toast('Канал переименован', 'ok');
+            toast(isVoice ? 'Комната переименована' : 'Канал переименован', 'ok');
           } else {
-            const c = await api('POST', `/api/guilds/${S.guildId}/channels`, { name });
+            const c = await api('POST', `/api/guilds/${S.guildId}/channels`, { name, kind: selKind });
             if (S.detail) S.detail.channels.push(c);
-            await selectChannel(c.id);
-            toast('Канал #' + c.name + ' создан', 'ok');
+            if (c.kind !== 'voice') await selectChannel(c.id);
+            toast((c.kind === 'voice' ? 'Голосовая комната «' : 'Канал #') + c.name + (c.kind === 'voice' ? '» создана' : ' создан'), 'ok');
           }
           closeModal();
           renderSidebar();
@@ -859,10 +901,12 @@ function channelModal(existing) {
       ov.querySelector('#c-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
       const del = ov.querySelector('[data-x=del]');
       if (del) del.onclick = () => {
-        confirmModal('Удалить канал?', `Канал #${existing.name} и все его сообщения будут удалены безвозвратно.`, async () => {
+        confirmModal(isVoice ? 'Удалить комнату?' : 'Удалить канал?',
+          isVoice ? `Голосовая комната «${existing.name}» будет удалена, участники отключены.`
+            : `Канал #${existing.name} и все его сообщения будут удалены безвозвратно.`, async () => {
           await api('DELETE', '/api/channels/' + existing.id);
           closeModal();
-          toast('Канал удалён', 'ok');
+          toast(isVoice ? 'Комната удалена' : 'Канал удалён', 'ok');
         }, { yesLabel: 'Удалить' });
       };
     },
@@ -1407,11 +1451,13 @@ function handleEvent(ev) {
       break;
     }
     case 'channel.deleted': {
+      delete S.voice[d.channel_id];
       if (S.detail && d.guild_id === S.guildId) {
         S.detail.channels = S.detail.channels.filter((c) => c.id !== d.channel_id);
         S.unreadChannels.delete(d.channel_id);
         if (S.channelId === d.channel_id) {
-          S.channelId = S.detail.channels.length ? S.detail.channels[0].id : null;
+          const firstText = S.detail.channels.find((c) => c.kind !== 'voice');
+          S.channelId = firstText ? firstText.id : null;
           loadMessages().then(() => { renderAll(); scrollToBottom(); });
         } else renderSidebar();
       }
@@ -1495,6 +1541,16 @@ function handleEvent(ev) {
       if (window.RautCall) window.RautCall.handleEvent(d);
       break;
     }
+    case 'voice': {
+      if (window.RautVoice) window.RautVoice.handleEvent(d);
+      break;
+    }
+    case 'voice.updated': {
+      if (d.participants && d.participants.length) S.voice[d.channel_id] = d.participants;
+      else delete S.voice[d.channel_id];
+      renderSidebar();
+      break;
+    }
     case 'role.created':
     case 'role.updated': {
       if (S.detail && d.guild_id === S.guildId) {
@@ -1530,7 +1586,8 @@ document.addEventListener('click', async (e) => {
     else if (a === 'join-guild') joinModal(S.pendingInvite || '');
     else if (a === 'invite') inviteModal();
     else if (a === 'settings') settingsModal('overview');
-    else if (a === 'new-channel') channelModal(null);
+    else if (a === 'new-channel') channelModal(null, 'text');
+    else if (a === 'new-voice') channelModal(null, 'voice');
     else if (a === 'rename-channel') channelModal(activeChannel());
     else if (a === 'delete-channel') {
       const c = activeChannel();
@@ -1557,6 +1614,12 @@ document.addEventListener('click', async (e) => {
     e.stopPropagation();
     const c = S.detail.channels.find((x) => x.id === Number(chEdit.dataset.editChannel));
     if (c) channelModal(c);
+    return;
+  }
+  const voiceEl = t.closest('[data-voice]');
+  if (voiceEl) {
+    const c = S.detail.channels.find((x) => x.id === Number(voiceEl.dataset.voice));
+    if (c && window.RautVoice) window.RautVoice.join(c.id, c.name);
     return;
   }
   const chEl = t.closest('[data-channel]');

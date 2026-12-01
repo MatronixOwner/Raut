@@ -16,6 +16,13 @@ type Hub struct {
 	conns      map[int64]map[*wsClient]struct{} // userID → подключения
 	typing     map[string]int64                 // "userID:channelID" → время последнего события
 	callInvite map[int64]int64                  // userID → время последнего приглашения к звонку
+	voice      map[int64]map[int64]*voicePeer   // channelID → userID → состояние в комнате
+}
+
+// voicePeer — состояние участника голосовой комнаты.
+type voicePeer struct {
+	muted   bool
+	sharing bool
 }
 
 type wsClient struct {
@@ -30,6 +37,7 @@ func newHub() *Hub {
 		conns:      make(map[int64]map[*wsClient]struct{}),
 		typing:     make(map[string]int64),
 		callInvite: make(map[int64]int64),
+		voice:      make(map[int64]map[int64]*voicePeer),
 	}
 }
 
@@ -203,6 +211,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	c.closeSlow()
 	conn.Close()
 	if last {
+		s.leaveAllVoice(u.ID)
 		guilds, _ := s.db.GuildsForUser(u.ID)
 		s.presence(u.ID, guilds, false)
 	}
@@ -267,13 +276,15 @@ func (s *Server) wsReadPump(conn *websocket.Conn, c *wsClient, u *User) {
 			}
 		case "call":
 			s.handleCallSignal(u, msg.Data)
+		case "voice":
+			s.handleVoiceSignal(u, msg.Data)
 		}
 	}
 }
 
 func (s *Server) handleTyping(u *User, chID int64) {
 	ch, err := s.db.ChannelByID(chID)
-	if err != nil {
+	if err != nil || ch.Kind == "voice" {
 		return
 	}
 	if ok, _ := s.db.IsMember(ch.GuildID, u.ID); !ok {

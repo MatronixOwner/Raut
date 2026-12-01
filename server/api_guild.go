@@ -68,6 +68,7 @@ func (s *Server) handleGuild(w http.ResponseWriter, r *http.Request, u *User) {
 	writeJSON(w, 200, map[string]any{
 		"guild": g, "channels": channels, "roles": roles,
 		"members": members, "my_permissions": perms,
+		"voice": s.voiceStateForGuild(g.ID),
 	})
 }
 
@@ -168,6 +169,7 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request, u *
 	}
 	var req struct {
 		Name string `json:"name"`
+		Kind string `json:"kind"`
 	}
 	if !readJSON(w, r, &req) {
 		return
@@ -177,7 +179,11 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request, u *
 		fail(w, 400, "Название канала: от 1 до 64 символов")
 		return
 	}
-	c, err := s.db.CreateChannel(g.ID, req.Name)
+	if req.Kind != "" && req.Kind != "text" && req.Kind != "voice" {
+		fail(w, 400, "Тип канала: text или voice")
+		return
+	}
+	c, err := s.db.CreateChannel(g.ID, req.Name, req.Kind)
 	if err != nil {
 		failErr(w, err)
 		return
@@ -257,9 +263,20 @@ func (s *Server) handleDeleteChannel(w http.ResponseWriter, r *http.Request, u *
 		failErr(w, err)
 		return
 	}
-	if len(channels) <= 1 {
-		fail(w, 409, "Нельзя удалить единственный канал сервера")
-		return
+	if c.Kind != "voice" {
+		textCount := 0
+		for _, ch := range channels {
+			if ch.Kind != "voice" {
+				textCount++
+			}
+		}
+		if textCount <= 1 {
+			fail(w, 409, "Нельзя удалить единственный текстовый канал сервера")
+			return
+		}
+	}
+	if c.Kind == "voice" {
+		s.closeVoiceRoom(c.ID)
 	}
 	if err := s.db.DeleteChannel(c.ID); err != nil {
 		failErr(w, err)

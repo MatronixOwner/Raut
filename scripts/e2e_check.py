@@ -266,6 +266,28 @@ def main() -> None:
     assert other.get("founder") is True
     ok("ник MertBers носит бейдж Owner Raut, виден другим пользователям")
 
+    print("[11] Голосовые комнаты")
+    vc = api.call("POST", f"/api/guilds/{gid}/channels", {"name": "Голос E2E", "kind": "voice"}, at, want=201)
+    vid = vc["id"]
+    assert vc["kind"] == "voice"
+    ok("голосовая комната создана (kind=voice)")
+    api.call("POST", f"/api/channels/{vid}/messages", {"content": "тест"}, at, want=400)
+    ok("в голосовую комнату нельзя отправлять сообщения (400)")
+    wa.send_text(json.dumps({"type": "voice", "data": {"action": "join", "channel_id": vid}}))
+    ev = wa.expect("voice", lambda d: d.get("action") == "state")["data"]
+    assert len(ev["participants"]) == 1
+    ok("А вошёл в комнату и получил состав")
+    wb.send_text(json.dumps({"type": "voice", "data": {"action": "join", "channel_id": vid}}))
+    ev = wb.expect("voice", lambda d: d.get("action") == "state")["data"]
+    assert len(ev["participants"]) == 2
+    ev = wa.expect("voice", lambda d: d.get("action") == "peer_joined")["data"]
+    assert ev["user"]["user_id"] == bid
+    ok("Б вошёл: состав из двух, А уведомлён о новом участнике")
+    wb.send_text(json.dumps({"type": "voice", "data": {"action": "leave", "channel_id": vid}}))
+    ev = wa.expect("voice", lambda d: d.get("action") == "peer_left")["data"]
+    assert ev["user_id"] == bid
+    ok("Б вышел, А получил уведомление")
+
     wa.close()
     wb.close()
     print(f"\nВСЕ ПРОВЕРКИ ПРОЙДЕНЫ: {CHECKS} ✔")

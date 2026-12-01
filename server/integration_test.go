@@ -694,3 +694,110 @@ func TestProfileCustomization(t *testing.T) {
 		t.Fatalf("user.updated без новых полей: %v", d)
 	}
 }
+
+func wsVoice(t *testing.T, conn *websocket.Conn, data map[string]any) {
+	t.Helper()
+	if err := conn.WriteJSON(map[string]any{"type": "voice", "data": data}); err != nil {
+		t.Fatalf("отправка voice: %v", err)
+	}
+}
+
+// TestVoiceRoom — голосовые комнаты: создание, вход, состав, mesh-сигнализация,
+// мут/демонстрация, выход и изоляция.
+func TestVoiceRoom(t *testing.T) {
+	e := newTestEnv(t)
+	aTok, aID := e.register("Ведущий")
+	bTok, bID := e.register("Собеседник")
+	cTok, _ := e.register("Посторонний")
+
+	g := e.doJSON("POST", "/api/guilds", map[string]any{"name": "Комнаты"}, aTok, 201)
+	gid := int64(g["id"].(float64))
+	inv := e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/invites", gid), nil, aTok, 201)
+	e.doJSON("POST", "/api/invites/"+inv["code"].(string)+"/join", nil, bTok, 200)
+	e.doJSON("POST", "/api/guilds", map[string]any{"name": "Другой"}, cTok, 201)
+
+	// Создаём голосовую комнату.
+	vc := e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/channels", gid), map[string]any{"name": "Голос", "kind": "voice"}, aTok, 201)
+	if vc["kind"] != "voice" {
+		t.Fatalf("канал должен быть voice: %v", vc)
+	}
+	vid := int64(vc["id"].(float64))
+	// В голосовую комнату нельзя писать.
+	e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", vid), map[string]any{"content": "тест"}, aTok, 400)
+
+	aWS := e.wsConnect(aTok)
+	bWS := e.wsConnect(bTok)
+	cWS := e.wsConnect(cTok)
+
+	// A входит первым.
+	wsVoice(t, aWS, map[string]any{"action": "join", "channel_id": vid})
+	ev := expectEvent(t, aWS, "voice")
+	d := dataOf(ev)
+	if d["action"] != "state" || int64(d["channel_id"].(float64)) != vid {
+		t.Fatalf("A должен получить state: %v", d)
+	}
+	if parts := d["participants"].([]any); len(parts) != 1 {
+		t.Fatalf("в комнате должен быть только A: %v", parts)
+	}
+
+	// B входит: получает state с двумя, A получает peer_joined.
+	wsVoice(t, bWS, map[string]any{"action": "join", "channel_id": vid})
+	ev = expectEvent(t, bWS, "voice")
+	d = dataOf(ev)
+	if d["action"] != "state" || len(d["participants"].([]any)) != 2 {
+		t.Fatalf("B должен получить state с двумя участниками: %v", d)
+	}
+	ev = expectEvent(t, aWS, "voice")
+	d = dataOf(ev)
+	if d["action"] != "peer_joined" || int64(d["user"].(map[string]any)["user_id"].(float64)) != bID {
+		t.Fatalf("A должен получить peer_joined о B: %v", d)
+	}
+
+	// Mesh: A (уже в комнате) шлёт оффер B.
+	sdp := map[string]any{"type": "offer", "sdp": "v=0\r\n"}
+	wsVoice(t, aWS, map[string]any{"action": "signal", "channel_id": vid, "to": bID, "payload": map[string]any{"action": "offer", "sdp": sdp}})
+	ev = expectEvent(t, bWS, "voice")
+	d = dataOf(ev)
+	if d["action"] != "signal" || int64(d["from"].(float64)) != aID || d["payload"].(map[string]any)["action"] != "offer" {
+		t.Fatalf("B должен получить offer от A: %v", d)
+	}
+	// B отвечает.
+	wsVoice(t, bWS, map[string]any{"action": "signal", "channel_id": vid, "to": aID, "payload": map[string]any{"action": "answer", "sdp": map[string]any{"type": "answer", "sdp": "v=0\r\n"}}})
+	ev = expectEvent(t, aWS, "voice")
+	if dataOf(ev)["payload"].(map[string]any)["action"] != "answer" {
+		t.Fatalf("A должен получить answer: %v", dataOf(ev))
+	}
+
+	// Мут и демонстрация — всем в комнате.
+	wsVoice(t, aWS, map[string]any{"action": "mute", "channel_id": vid, "muted": true})
+	ev = expectEvent(t, bWS, "voice")
+	if d = dataOf(ev); d["action"] != "mute" || d["muted"] != true {
+		t.Fatalf("B должен получить mute: %v", d)
+	}
+	wsVoice(t, aWS, map[string]any{"action": "share", "channel_id": vid, "on": true})
+	ev = expectEvent(t, bWS, "voice")
+	if d = dataOf(ev); d["action"] != "share" || d["on"] != true {
+		t.Fatalf("B должен получить share: %v", d)
+	}
+
+	// Посторонний не может войти (не участник сервера).
+	wsVoice(t, cWS, map[string]any{"action": "join", "channel_id": vid})
+	ev = expectEvent(t, cWS, "voice")
+	if dataOf(ev)["action"] != "error" {
+		t.Fatalf("посторонний должен получить error: %v", dataOf(ev))
+	}
+
+	// B выходит — A получает peer_left.
+	wsVoice(t, bWS, map[string]any{"action": "leave", "channel_id": vid})
+	ev = expectEvent(t, aWS, "voice")
+	if d = dataOf(ev); d["action"] != "peer_left" || int64(d["user_id"].(float64)) != bID {
+		t.Fatalf("A должен получить peer_left о B: %v", d)
+	}
+
+	// Удаление комнаты распускает её.
+	e.doJSON("DELETE", fmt.Sprintf("/api/channels/%d", vid), nil, aTok, 200)
+	ev = expectEvent(t, aWS, "voice")
+	if dataOf(ev)["action"] != "closed" {
+		t.Fatalf("A должен получить closed: %v", dataOf(ev))
+	}
+}

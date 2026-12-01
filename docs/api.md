@@ -1,4 +1,4 @@
-# Протокол Raut (v0.5.0)
+# Протокол Raut (v0.6.0)
 
 Свой REST + WebSocket протокол поверх JSON. Никаких внешних SDK.
 Базовый адрес: `http://<хост>:8330`. Все ответы — JSON в UTF-8.
@@ -35,12 +35,12 @@ Authorization: Bearer <токен>
 | GET | `/api/users/{id}` | публичный профиль |
 | GET | `/api/guilds` | мои серверы |
 | POST | `/api/guilds` | `{name}` → сервер + канал «общий» + роль «Участник» |
-| GET | `/api/guilds/{id}` | `{guild, channels, roles, members, my_permissions}` |
+| GET | `/api/guilds/{id}` | `{guild, channels, roles, members, my_permissions, voice}`; `voice` — состав голосовых комнат |
 | PATCH | `/api/guilds/{id}` | `{name}` (владелец/администратор) |
 | DELETE | `/api/guilds/{id}` | удалить сервер (владелец) |
 | POST | `/api/guilds/{id}/leave` | покинуть сервер (не владелец) |
 | GET | `/api/guilds/{id}/members` | участники с ролями и онлайн-статусом |
-| POST | `/api/guilds/{id}/channels` | `{name}` (право «Управление каналами») |
+| POST | `/api/guilds/{id}/channels` | `{name, kind?:"text"\|"voice"}` (право «Управление каналами»); voice — голосовая комната |
 | PATCH | `/api/channels/{id}` | `{name}` — переименование |
 | DELETE | `/api/channels/{id}` | удаление (нельзя удалить единственный канал) |
 | GET | `/api/channels/{id}/messages?before=<id>&limit=50` | история, хронологически, до 100 |
@@ -101,6 +101,7 @@ Authorization: Bearer <токен>
 | `presence` | `{guild_id, user_id, online}` | онлайн-статус |
 | `typing` | `{guild_id, channel_id, user_id}` | набор текста (не чаще 1/2 с) |
 | `user.updated` | пользователь | смена ника/аватара/оформления профиля, обезличивание |
+| `voice.updated` | `{channel_id, participants}` | изменился состав голосовой комнаты (для сайдбара) |
 | `role.created` / `role.updated` | `{guild_id, role}` | роли |
 | `role.deleted` | `{guild_id, role_id}` | роль удалена |
 
@@ -127,6 +128,26 @@ Ping/Ping-Pong каждые 30 с; мёртвые соединения закр�
 
 Сервер → клиент: `{"type":"call","data":{action, from, from_name, …}}`.
 Дополнительно сервер сам шлёт `unavailable`, если адресат приглашения не в сети.
+
+### Голосовые комнаты (сигнализация)
+
+Клиент → сервер: `{"type":"voice","data":{"action":"…","channel_id":N,…}}`.
+Сервер хранит состав комнат и ретранслирует сигнализацию WebRTC между участниками
+одной комнаты. Звук и видео идут напрямую между участниками (полная сетка, до 8),
+через сервер не проходят.
+
+| `action` | Поля | Назначение |
+|---|---|---|
+| `join` | `channel_id` | войти в комнату (нужно право «Просмотр»); в ответ — `state` |
+| `leave` | `channel_id` | выйти |
+| `signal` | `channel_id`, `to`, `payload:{action:offer\|answer\|ice, sdp/candidate}` | сигнализация WebRTC конкретному участнику |
+| `mute` | `channel_id`, `muted` | состояние микрофона |
+| `share` | `channel_id`, `on` | включение/выключение демонстрации экрана |
+
+Сервер → клиент (тип `voice`): `state` (полный состав при входе), `peer_joined`,
+`peer_left`, `signal` (от другого участника), `mute`, `share`, `closed` (комната удалена),
+`error`. Участник: `{user_id, username, avatar_url, founder, muted, sharing}`.
+При обрыве WebSocket участник автоматически покидает все комнаты.
 
 ## Объект пользователя
 

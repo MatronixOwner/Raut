@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS channels (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	guild_id INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
 	name TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'text',
 	created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS members (
@@ -148,6 +149,12 @@ func OpenStore(path string) (*Store, error) {
 			db.Close()
 			return nil, fmt.Errorf("миграция профиля: %w", err)
 		}
+	}
+	// Миграция каналов: тип канала (текстовый/голосовой).
+	if _, err := db.Exec(`ALTER TABLE channels ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column") {
+		db.Close()
+		return nil, fmt.Errorf("миграция каналов: %w", err)
 	}
 	st := &Store{db: db}
 	if _, err := db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, nowMs()); err != nil {
@@ -641,7 +648,7 @@ func (st *Store) SetMemberRoles(guildID, userID int64, roleIDs []int64) error {
 
 // Channels — каналы гильдии.
 func (st *Store) Channels(guildID int64) ([]Channel, error) {
-	rows, err := st.db.Query(`SELECT id, guild_id, name, created_at FROM channels WHERE guild_id = ? ORDER BY id`, guildID)
+	rows, err := st.db.Query(`SELECT id, guild_id, name, kind, created_at FROM channels WHERE guild_id = ? ORDER BY id`, guildID)
 	if err != nil {
 		return nil, err
 	}
@@ -649,7 +656,7 @@ func (st *Store) Channels(guildID int64) ([]Channel, error) {
 	out := []Channel{}
 	for rows.Next() {
 		var c Channel
-		if err := rows.Scan(&c.ID, &c.GuildID, &c.Name, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.GuildID, &c.Name, &c.Kind, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -660,17 +667,20 @@ func (st *Store) Channels(guildID int64) ([]Channel, error) {
 // ChannelByID возвращает канал.
 func (st *Store) ChannelByID(id int64) (*Channel, error) {
 	var c Channel
-	err := st.db.QueryRow(`SELECT id, guild_id, name, created_at FROM channels WHERE id = ?`, id).
-		Scan(&c.ID, &c.GuildID, &c.Name, &c.CreatedAt)
+	err := st.db.QueryRow(`SELECT id, guild_id, name, kind, created_at FROM channels WHERE id = ?`, id).
+		Scan(&c.ID, &c.GuildID, &c.Name, &c.Kind, &c.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return &c, err
 }
 
-// CreateChannel создаёт канал.
-func (st *Store) CreateChannel(guildID int64, name string) (*Channel, error) {
-	res, err := st.db.Exec(`INSERT INTO channels(guild_id, name, created_at) VALUES(?,?,?)`, guildID, name, nowMs())
+// CreateChannel создаёт канал заданного типа (text или voice).
+func (st *Store) CreateChannel(guildID int64, name, kind string) (*Channel, error) {
+	if kind != "voice" {
+		kind = "text"
+	}
+	res, err := st.db.Exec(`INSERT INTO channels(guild_id, name, kind, created_at) VALUES(?,?,?,?)`, guildID, name, kind, nowMs())
 	if err != nil {
 		return nil, err
 	}

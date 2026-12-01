@@ -38,6 +38,7 @@ const S = {
   typing: new Map(),     // channelId -> Map(userId -> expires)
   pendingInvite: null,
   lastTypingSent: 0,
+  voice: {},             // channelId -> участники голосовой комнаты
 };
 
 class ApiError extends Error {
@@ -93,6 +94,8 @@ function wsConnect() {
   };
   ws.onclose = () => {
     if (!S.token) return;
+    // Соединение потеряно — голосовая комната без сигнализации жить не может.
+    if (window.RautVoice && window.RautVoice.active()) window.RautVoice.leave();
     setConnState('reconnect');
     const delay = Math.min(15000, 1000 * Math.pow(2, S.wsRetry++));
     S.wsTimer = setTimeout(wsConnect, delay);
@@ -124,6 +127,8 @@ function logoutLocal() {
   S.unreadChannels.clear();
   S.unreadGuilds.clear();
   S.typing.clear();
+  S.voice = {};
+  if (window.RautVoice && window.RautVoice.active()) window.RautVoice.leave();
   wsClose();
   if (typeof renderAuth === 'function') renderAuth('login');
 }

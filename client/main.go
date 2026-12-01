@@ -30,7 +30,7 @@ import (
 //go:embed ui
 var uiFS embed.FS
 
-var version = "0.5.0"
+var version = "0.6.0"
 
 func main() {
 	var (

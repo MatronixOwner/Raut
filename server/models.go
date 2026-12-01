@@ -36,11 +36,13 @@ type Guild struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
-// Channel — текстовый канал внутри гильдии.
+// Channel — канал внутри гильдии: текстовый (kind:"text") или
+// голосовая комната (kind:"voice").
 type Channel struct {
 	ID        int64  `json:"id"`
 	GuildID   int64  `json:"guild_id"`
 	Name      string `json:"name"`
+	Kind      string `json:"kind"`
 	CreatedAt int64  `json:"created_at"`
 }
 

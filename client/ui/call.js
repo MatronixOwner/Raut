@@ -91,6 +91,7 @@ async function getMic() {
 
 async function startCall(userId) {
   if (call) { toast('Вы уже в звонке', 'error'); return; }
+  if (window.RautVoice && window.RautVoice.active()) { toast('Сначала выйдите из голосовой комнаты'); return; }
   if (!callSupported()) { toast('Этот браузер не поддерживает звонки', 'error'); return; }
   if (!window.isSecureContext) {
     toast('Для звонков откройте защищённый адрес: ' + (await secureContextHint()), 'error');
