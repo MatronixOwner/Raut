@@ -94,13 +94,22 @@ function makePeer(uid) {
     if (!VR) return;
     const p = VR.people.get(uid);
     const stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+    const isScreen = p && p.screenStreamId && stream.id === p.screenStreamId;
     if (e.track.kind === 'video') {
-      if (p) { p.videoStream = stream; p.sharing = true; p.screenStreamId = stream.id; p.screenAudio = stream.getAudioTracks().length > 0; }
-      e.track.onended = () => { if (p) { p.sharing = false; p.videoStream = null; p.screenAudio = false; renderVoice(); } };
+      if (p) { p.videoStream = stream; p.sharing = true; if (!p.screenStreamId) p.screenStreamId = stream.id; }
+      e.track.onended = () => { if (p) { p.sharing = false; p.videoStream = null; renderVoice(); } };
       renderVoice();
-    } else if (p && p.screenStreamId && stream.id === p.screenStreamId) {
-      // Звук демонстрации экрана (тот же поток, что и видео) — играет в плитке.
-      p.videoStream = stream; p.screenAudio = true;
+    } else if (isScreen) {
+      // Звук демонстрации — отдельный аудио-элемент (видео-плитка без звука).
+      if (p) p.screenAudio = stream.getAudioTracks().length > 0;
+      if (!peer.screenAudioEl) {
+        peer.screenAudioEl = document.createElement('audio');
+        peer.screenAudioEl.autoplay = true;
+        document.body.appendChild(peer.screenAudioEl);
+      }
+      peer.screenAudioEl.srcObject = stream;
+      peer.screenAudioEl.muted = !!VR.screenLocalMuted;
+      const pr = peer.screenAudioEl.play(); if (pr && pr.catch) pr.catch(() => {});
       renderVoice();
     } else {
       if (!peer.audio) {
@@ -126,6 +135,7 @@ function closePeer(peer) {
   if (peer.meter) { peer.meter(); peer.meter = null; }
   try { peer.pc.close(); } catch (e) {}
   if (peer.audio) { peer.audio.srcObject = null; peer.audio.remove(); }
+  if (peer.screenAudioEl) { peer.screenAudioEl.srcObject = null; peer.screenAudioEl.remove(); }
 }
 
 async function offerTo(uid) {
@@ -187,10 +197,7 @@ async function toggleVoiceShare() {
   }
   let stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: 30 },
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true });
   }
   catch (e) { if (e && e.name !== 'NotAllowedError') toast('Не удалось начать показ: ' + e.message, 'error'); return; }
   if (!VR) { stream.getTracks().forEach((t) => t.stop()); return; }
@@ -202,12 +209,13 @@ async function toggleVoiceShare() {
   vsnd('share');
   track.onended = () => stopVoiceShare();
   const me = VR.people.get(S.me.id); if (me) { me.sharing = true; me.videoStream = stream; me.screenAudio = VR.shareHasAudio; }
-  vrSend({ action: 'share', channel_id: VR.channelId, on: true, audio: VR.shareHasAudio });
+  vrSend({ action: 'share', channel_id: VR.channelId, on: true, audio: VR.shareHasAudio, streamId: stream.id });
   // Добавляем все дорожки демонстрации (видео + звук) всем собеседникам.
   VR.peers.forEach((peer, uid) => {
     try { peer.screenSenders = stream.getTracks().map((t) => peer.pc.addTrack(t, stream)); offerTo(uid); } catch (e) {}
   });
   if (VR.shareHasAudio) toast('Звук экрана передаётся. Выключить его можно кнопкой динамика на панели комнаты.');
+  else toast('Экран передаётся без звука. Чтобы передать звук, при выборе экрана отметьте «Поделиться звуком» / «Share audio».');
   renderVoice();
 }
 
@@ -244,8 +252,8 @@ function toggleVoiceScreenAudio() {
   VR.screenLocalMuted = !VR.screenLocalMuted;
   for (const [uid, p] of VR.people) {
     if (uid !== S.me.id && p.sharing) {
-      const v = document.querySelector('#voice-root .vr-tile[data-uid="' + uid + '"] video.vr-video');
-      if (v) v.muted = VR.screenLocalMuted;
+      const peer = VR.peers.get(uid);
+      if (peer && peer.screenAudioEl) peer.screenAudioEl.muted = VR.screenLocalMuted;
     }
   }
   vsnd(VR.screenLocalMuted ? 'mute' : 'unmute');
@@ -301,7 +309,16 @@ function handleVoiceEvent(d) {
     }
     case 'share': {
       const p = VR.people.get(d.from);
-      if (p) { p.sharing = !!d.on; p.screenAudio = !!d.on && !!d.audio; if (!d.on) { p.videoStream = null; p.screenStreamId = null; } }
+      if (p) {
+        p.sharing = !!d.on;
+        p.screenAudio = !!d.on && !!d.audio;
+        if (d.on) p.screenStreamId = d.streamId || null;
+        else {
+          p.videoStream = null; p.screenStreamId = null;
+          const peer = VR.peers.get(d.from);
+          if (peer && peer.screenAudioEl) peer.screenAudioEl.srcObject = null;
+        }
+      }
       renderVoice();
       break;
     }
@@ -325,7 +342,8 @@ function voiceTileHTML(uid, p, big) {
     ? ''
     : (p.avatar ? `<img class="vr-ava" src="${esc(p.avatar)}" alt="">`
        : `<div class="vr-ava vr-ava-letter" style="background:${colorFor(uid)}">${esc(initials(p.name))}</div>`);
-  const video = p.videoStream ? `<video class="vr-video" data-uid="${uid}" autoplay playsinline ${isMe || (!isMe && VR && VR.screenLocalMuted) ? 'muted' : ''}></video>` : '';
+  // Видео всегда без звука: звук демонстрации идёт отдельным аудио-элементом.
+  const video = p.videoStream ? `<video class="vr-video" data-uid="${uid}" autoplay playsinline muted></video>` : '';
   return `<div class="vr-tile ${big ? 'big' : ''} ${p.sharing ? 'sharing' : ''}" data-uid="${uid}" data-muted="${p.muted ? 1 : 0}">
     ${video}${ava}
     <div class="vr-name">${p.muted ? icon('mic-off', 13) : icon('mic', 13)} ${esc(p.name)}${isMe ? ' (вы)' : ''}${p.founder ? ' ' + icon('shield', 12) : ''}</div>

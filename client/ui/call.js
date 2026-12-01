@@ -45,31 +45,30 @@ function setupPC() {
   call.pc.ontrack = (e) => {
     if (!call) return;
     const stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
-    if (e.track.kind === 'video') {
-      // Демонстрация экрана собеседника (видео + возможный звук экрана).
-      call.remoteScreen = stream;
-      call.screenStreamId = stream.id;
-      call.remoteSharing = true;
-      call.remoteScreenAudio = stream.getAudioTracks().length > 0;
-      renderScreen();
-      renderCall();
-      e.track.onended = () => {
-        if (!call) return;
-        call.remoteSharing = false;
-        call.remoteScreen = null;
-        call.remoteScreenAudio = false;
+    // Поток экрана опознаём по streamId из сигнализации (порядок дорожек не важен).
+    const isScreen = call.screenStreamId && stream.id === call.screenStreamId;
+    if (e.track.kind === 'video' || isScreen) {
+      if (e.track.kind === 'video') {
+        // Видео демонстрации — в плитку (звук идёт отдельным элементом).
+        call.remoteScreen = stream;
+        if (!call.screenStreamId) call.screenStreamId = stream.id;
+        call.remoteSharing = true;
+        e.track.onended = () => {
+          if (!call) return;
+          call.remoteSharing = false;
+          call.remoteScreen = null;
+          renderScreen();
+          renderCall();
+        };
         renderScreen();
         renderCall();
-      };
+      } else {
+        // Звук демонстрации — отдельный аудио-элемент (как микрофон).
+        playScreenAudio(stream);
+      }
       return;
     }
-    // Аудиодорожка: звук экрана (тот же поток, что и видео) или микрофон.
-    if (call.screenStreamId && stream.id === call.screenStreamId) {
-      call.remoteScreen = stream;
-      call.remoteScreenAudio = true;
-      renderCall();
-      return;
-    }
+    // Микрофон собеседника.
     const audio = document.getElementById('call-audio');
     if (audio) {
       audio.srcObject = stream;
@@ -187,6 +186,8 @@ function endCall(notify) {
   if (call.screen) call.screen.getTracks().forEach((t) => t.stop());
   const audio = document.getElementById('call-audio');
   if (audio) audio.srcObject = null;
+  const screenAudio = document.getElementById('screen-audio');
+  if (screenAudio) screenAudio.srcObject = null;
   call = null;
   renderCall();
   renderScreen();
@@ -219,10 +220,7 @@ async function startShare() {
   let stream;
   try {
     // audio: true — захватываем и звук экрана/вкладки, если система его даёт.
-    stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: 30 },
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    });
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true });
   } catch (e) {
     if (e && e.name === 'NotAllowedError') return; // пользователь закрыл выбор окна
     toast('Не удалось начать показ: ' + e.message, 'error');
@@ -246,8 +244,9 @@ async function startShare() {
     stopShare();
     return;
   }
-  wsSend({ type: 'call', data: { action: 'share', to: call.peerId, on: true, audio: call.shareHasAudio } });
+  wsSend({ type: 'call', data: { action: 'share', to: call.peerId, on: true, audio: call.shareHasAudio, streamId: stream.id } });
   if (call.shareHasAudio) toast('Звук экрана передаётся. Выключить его можно кнопкой динамика на панели звонка.');
+  else toast('Экран передаётся без звука. Чтобы передать звук, при выборе экрана отметьте «Поделиться звуком» / «Share audio».');
   renderCall();
   renderScreen();
 }
@@ -280,13 +279,27 @@ function toggleShareAudio() {
   renderCall();
 }
 
+// Звук демонстрации собеседника играет через отдельный аудио-элемент.
+function playScreenAudio(stream) {
+  if (!call) return;
+  call.remoteScreenAudio = stream.getAudioTracks().length > 0;
+  const el = document.getElementById('screen-audio');
+  if (el) {
+    el.srcObject = stream;
+    el.muted = !!call.screenLocalMuted;
+    const p = el.play();
+    if (p && p.catch) p.catch(() => {});
+  }
+  renderCall();
+}
+
 // Выключить/включить звук чужой демонстрации локально (для смотрящего).
-// Не влияет на показывающего — просто mute элемента видео у нас.
+// Не влияет на показывающего — mute отдельного аудио-элемента у нас.
 function toggleScreenLocalAudio() {
   if (!call) return;
   call.screenLocalMuted = !call.screenLocalMuted;
-  const v = document.querySelector('#call-root .vr-tile[data-uid="' + call.peerId + '"] video.vr-video');
-  if (v) v.muted = call.screenLocalMuted;
+  const el = document.getElementById('screen-audio');
+  if (el) el.muted = call.screenLocalMuted;
   csnd(call.screenLocalMuted ? 'mute' : 'unmute');
   renderCall();
 }
@@ -351,7 +364,14 @@ async function handleCallEvent(d) {
       if (call && call.peerId === from) {
         call.remoteSharing = !!d.on;
         call.remoteScreenAudio = !!d.on && !!d.audio;
-        if (!d.on) { call.remoteScreen = null; call.screenStreamId = null; }
+        if (d.on) {
+          call.screenStreamId = d.streamId || null;
+        } else {
+          call.remoteScreen = null;
+          call.screenStreamId = null;
+          const el = document.getElementById('screen-audio');
+          if (el) el.srcObject = null;
+        }
         renderCall();
         renderScreen();
       }
@@ -378,7 +398,8 @@ function callTileHTML(uid, name, avatar, o) {
   const ava = o.videoStream ? ''
     : (avatar ? `<img class="vr-ava" src="${esc(avatar)}" alt="">`
        : `<div class="vr-ava vr-ava-letter" style="background:${colorFor(uid)}">${esc(initials(name))}</div>`);
-  const video = o.videoStream ? `<video class="vr-video" data-uid="${uid}" autoplay playsinline ${isMe || o.videoMuted ? 'muted' : ''}></video>` : '';
+  // Видео всегда без звука: звук демонстрации идёт отдельным аудио-элементом.
+  const video = o.videoStream ? `<video class="vr-video" data-uid="${uid}" autoplay playsinline muted></video>` : '';
   return `<div class="vr-tile ${o.big ? 'big' : ''} ${o.sharing ? 'sharing' : ''}" data-uid="${uid}" data-muted="${o.muted ? 1 : 0}">
     ${video}${ava}
     <div class="vr-name">${o.muted ? icon('mic-off', 13) : icon('mic', 13)} ${esc(name)}${isMe ? ' (вы)' : ''}</div>

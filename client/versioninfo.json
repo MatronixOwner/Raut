@@ -1,7 +1,7 @@
 {
 	"FixedFileInfo": {
-		"FileVersion": {"Major": 0, "Minor": 9, "Patch": 1, "Build": 0},
-		"ProductVersion": {"Major": 0, "Minor": 9, "Patch": 1, "Build": 0},
+		"FileVersion": {"Major": 0, "Minor": 10, "Patch": 0, "Build": 0},
+		"ProductVersion": {"Major": 0, "Minor": 10, "Patch": 0, "Build": 0},
 		"FileFlagsMask": "3f",
 		"FileFlags": "",
 		"FileOS": "040004",
@@ -11,12 +11,12 @@
 	"StringFileInfo": {
 		"CompanyName": "Raut",
 		"FileDescription": "Raut",
-		"FileVersion": "0.9.1.0",
+		"FileVersion": "0.10.0.0",
 		"InternalName": "raut",
 		"LegalCopyright": "© 2026 MatronixOwner (MIT)",
 		"OriginalFilename": "raut.exe",
 		"ProductName": "Raut",
-		"ProductVersion": "0.9.1"
+		"ProductVersion": "0.10.0"
 	},
 	"IconPath": "raut.ico",
 	"ManifestPath": "raut.manifest"
