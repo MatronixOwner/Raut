@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Config — параметры сервера.
@@ -31,6 +32,13 @@ type Server struct {
 	rl      *rateLimiter
 	mux     *http.ServeMux
 	avatars string
+
+	// Обратный прокси к серверу друга (подключение через свой localhost).
+	remoteMu     sync.Mutex
+	remoteLn     net.Listener
+	remoteSrv    *http.Server
+	remoteTarget string
+	remoteLocal  string
 }
 
 // New создаёт сервер: открывает базу, собирает маршруты.
@@ -58,7 +66,12 @@ func New(cfg Config) (*Server, error) {
 }
 
 // Close освобождает ресурсы.
-func (s *Server) Close() error { return s.db.Close() }
+func (s *Server) Close() error {
+	s.remoteMu.Lock()
+	s.stopRemoteProxyLocked()
+	s.remoteMu.Unlock()
+	return s.db.Close()
+}
 
 // Handler возвращает корневой HTTP-обработчик.
 func (s *Server) Handler() http.Handler { return s.mux }
@@ -123,6 +136,9 @@ func (s *Server) routes() {
 
 	// WebSocket.
 	m.HandleFunc("GET /api/ws", s.handleWS)
+
+	// Подключение к серверу друга через локальный прокси (только с этого ПК).
+	m.HandleFunc("POST /api/remote/connect", s.handleRemoteConnect)
 
 	// Аватары.
 	m.Handle("GET /avatars/", http.StripPrefix("/avatars/", http.FileServer(http.Dir(s.avatars))))

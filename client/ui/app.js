@@ -701,13 +701,20 @@ function newGuildModal() {
   });
 }
 
-// Подключение этого окна к серверу друга: переходим на его защищённый адрес.
-// В окне приложения (WebView2) самоподписанный сертификат принимается автоматически,
-// адресной строки нет — поэтому нет и надписи «не защищено». В браузере откроется
-// страница сервера (может потребоваться подтвердить сертификат один раз).
-function connectToRemote(url) {
+// Подключение этого окна к серверу друга через СОБСТВЕННЫЙ localhost (прокси).
+// Друг обращается к http://127.0.0.1:<порт> — это защищённый контекст: микрофон,
+// звонки и комнаты работают, а чужой самоподписанный сертификат браузеру не
+// показывается (нет ошибки TLS и надписи «не защищено»). Локальный сервер сам
+// пересылает запросы и WebSocket на сервер друга.
+async function connectToRemote(targetBase, code) {
   toast('Подключаюсь к серверу друга…');
-  setTimeout(() => { location.href = url; }, 300);
+  try {
+    const res = await api('POST', '/api/remote/connect', { url: targetBase });
+    const tail = code ? '/#invite=' + encodeURIComponent(code) : '/';
+    location.href = res.local_url + tail;
+  } catch (e) {
+    toast('Не удалось подключиться: ' + e.message, 'error');
+  }
 }
 
 function joinModal(prefill) {
@@ -747,25 +754,21 @@ function joinModal(prefill) {
         if (localAliases.includes(host) || ownHosts.includes(host)) return null;
         return { scheme: m[1].toLowerCase(), host, port, hostport };
       };
-      // Тот же сервер, но по защищённому адресу (https): порт http+1 — как у Raut.
-      // Защищённый контекст нужен, чтобы работали микрофон, звонки и голосовые комнаты.
-      const remoteURL = (t, code) => {
-        let scheme = t.scheme, port = t.port;
-        if (scheme === 'http') { scheme = 'https'; port = port ? String(Number(port) + 1) : ''; }
+      // Базовый адрес сервера друга (как в ссылке) — его проксирует наш localhost.
+      const remoteTarget = (t) => {
         const hp = t.host.includes(':') ? '[' + t.host + ']' : t.host;
-        return scheme + '://' + hp + (port ? ':' + port : '') + '/#invite=' + encodeURIComponent(code || '');
+        return t.scheme + '://' + hp + (t.port ? ':' + t.port : '');
       };
       const foreignPanel = (t) => {
-        const url = remoteURL(t, parseCode(input.value));
         preview.innerHTML = `<div class="hint-connect"><b>Это приглашение на сервер друга (${esc(t.host)}).</b><br>
-          Это окно подключится к его серверу напрямую — сообщения, голос и звонки будут работать,
-          а соединение будет защищённым.
+          Это окно подключится к его серверу через ваш компьютер — сообщения, голос и звонки
+          будут работать, без ошибки сертификата и надписи «не защищено».
           <div class="mod-actions" style="margin-top:10px">
             <button class="btn small" data-x="connect-remote">${icon('arrow-right', 14)} Подключиться к серверу друга</button>
           </div>
           <div class="hint-sub">Не открывается? Попросите друга разрешить Raut доступ в сети (брандмауэр Windows) и попробуйте снова.</div>
         </div>`;
-        preview.querySelector('[data-x=connect-remote]').onclick = () => connectToRemote(url);
+        preview.querySelector('[data-x=connect-remote]').onclick = () => connectToRemote(remoteTarget(t), parseCode(input.value));
       };
       const notFoundHint = () => {
         preview.innerHTML = `<div class="hint-warn"><b>Приглашение не найдено на этом сервере.</b><br>
@@ -799,8 +802,8 @@ function joinModal(prefill) {
         } catch (e) {
           if (/не найдено|устарело/i.test(e.message)) {
             // Кода нет на этом сервере, а ссылка ведёт на другой компьютер —
-            // подключаемся к серверу друга напрямую.
-            if (t) { connectToRemote(remoteURL(t, code)); return; }
+            // подключаемся к серверу друга через свой localhost.
+            if (t) { connectToRemote(remoteTarget(t), code); return; }
             notFoundHint();
             toast('Приглашение не найдено', 'error');
           } else toast(e.message, 'error');

@@ -801,3 +801,61 @@ func TestVoiceRoom(t *testing.T) {
 		t.Fatalf("A должен получить closed: %v", dataOf(ev))
 	}
 }
+
+// TestRemoteProxy — подключение к серверу друга через собственный localhost:
+// прокси пересылает REST и WebSocket на удалённый сервер.
+func TestRemoteProxy(t *testing.T) {
+	remote := newTestEnv(t) // «сервер друга»
+	local := newTestEnv(t)  // наш сервер, к нему обращается окно
+
+	// Запускаем прокси через API (запрос с loopback — разрешён).
+	out := local.doJSON("POST", "/api/remote/connect", map[string]any{"url": remote.http.URL}, "", 200)
+	proxyURL := out["local_url"].(string)
+	if !strings.HasPrefix(proxyURL, "http://127.0.0.1:") {
+		t.Fatalf("прокси должен быть на localhost: %s", proxyURL)
+	}
+
+	// Health сквозь прокси отвечает удалённый сервер.
+	resp, err := http.Get(proxyURL + "/api/health")
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("health сквозь прокси: %v (статус %v)", err, resp)
+	}
+	resp.Body.Close()
+
+	// Регистрация сквозь прокси создаёт пользователя НА УДАЛЁННОМ сервере.
+	body, _ := json.Marshal(map[string]any{"username": "ЧерезПрокси", "password": "пароль-12345", "consent": true})
+	resp, err = http.Post(proxyURL+"/api/auth/register", "application/json", bytes.NewReader(body))
+	if err != nil || resp.StatusCode != 201 {
+		t.Fatalf("регистрация сквозь прокси: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var reg map[string]any
+	_ = json.Unmarshal(raw, &reg)
+	token := reg["token"].(string)
+
+	// Токен действителен на удалённом сервере…
+	remote.doJSON("GET", "/api/me", nil, token, 200)
+	// …и недействителен на нашем (значит, прокси действительно ходит на удалённый).
+	local.doJSON("GET", "/api/me", nil, token, 401)
+
+	// WebSocket сквозь прокси: получаем ready от удалённого сервера.
+	wsURL := "ws" + strings.TrimPrefix(proxyURL, "http") + "/api/ws?token=" + token
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("WS сквозь прокси: %v", err)
+	}
+	defer conn.Close()
+	if ev := readEvent(t, conn); ev["type"] != "ready" {
+		t.Fatalf("ожидался ready сквозь прокси, получено: %v", ev["type"])
+	}
+
+	// Повторный вызов к тому же серверу переиспользует порт.
+	out2 := local.doJSON("POST", "/api/remote/connect", map[string]any{"url": remote.http.URL}, "", 200)
+	if out2["local_url"].(string) != proxyURL {
+		t.Fatalf("прокси должен переиспользоваться: %s != %s", out2["local_url"], proxyURL)
+	}
+
+	// Недоступный сервер — понятная ошибка, а не зависание.
+	local.doJSON("POST", "/api/remote/connect", map[string]any{"url": "http://127.0.0.1:1"}, "", 400)
+}
