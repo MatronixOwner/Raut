@@ -33,6 +33,7 @@ type Guild struct {
 	ID        int64  `json:"id"`
 	Name      string `json:"name"`
 	OwnerID   int64  `json:"owner_id"`
+	Kind      string `json:"kind"` // "server" (обычный) или "dm" (личные сообщения)
 	CreatedAt int64  `json:"created_at"`
 }
 

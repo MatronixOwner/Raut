@@ -48,6 +48,26 @@ a { color: var(--accent-hover); }
 /* Иконки */
 .ic { display: inline-block; vertical-align: -3px; flex: none; }
 
+/* ---------- Собственная панель заголовка (нативное окно без рамки) ---------- */
+
+#titlebar {
+  display: flex; align-items: center; gap: 9px; height: 36px; flex: none;
+  background: var(--bg-2); border-bottom: 1px solid var(--border);
+  padding-left: 12px; user-select: none;
+}
+body.native #app, body.native #main-view { height: calc(100vh - 36px); }
+#titlebar .tb-icon { width: 18px; height: 18px; border-radius: 4px; display: block; }
+#titlebar .tb-title { font-size: 12.5px; font-weight: 650; color: var(--text); letter-spacing: .3px; }
+#titlebar .tb-drag { flex: 1; align-self: stretch; }
+#titlebar .tb-btns { display: flex; align-self: stretch; }
+.tb-btn {
+  width: 46px; border: none; background: transparent; color: var(--muted);
+  cursor: pointer; display: grid; place-items: center; padding: 0;
+}
+.tb-btn:hover { background: var(--surface-2); color: var(--text); }
+.tb-btn.close:hover { background: var(--accent); color: #fff; }
+.tb-btn .ic { vertical-align: 0; }
+
 /* ---------- Каркас ---------- */
 
 #app, #main-view { height: 100vh; }
@@ -91,6 +111,21 @@ a { color: var(--accent-hover); }
   padding: 7px 12px; border-radius: 9px; font-size: 12.5px; gap: 6px;
 }
 .guild-tab.action:hover { color: var(--text); border-color: var(--accent); background: transparent; }
+.guild-tab.home { padding: 7px 12px; gap: 7px; }
+.guild-tab.home .ic { color: var(--accent); }
+.guild-tab.home.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+
+/* ---------- Личные сообщения ---------- */
+
+.channel.dm { padding: 7px 10px; }
+.channel.dm .dm-ava { position: relative; flex: none; display: grid; place-items: center; }
+.channel.dm .dm-ava .avatar { display: block; }
+.channel.dm .dm-ava .online-dot {
+  position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px;
+  border-radius: 50%; background: var(--ok); border: 2px solid var(--bg-2);
+}
+.channel.dm.active { background: var(--accent-soft); color: var(--text); }
+.ch-empty { padding: 14px 18px; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 
 #user-panel { display: flex; align-items: center; gap: 8px; flex: none; }
 #user-panel .u-info { text-align: right; cursor: pointer; line-height: 1.25; padding: 2px 4px; border-radius: 6px; }
@@ -258,21 +293,29 @@ a { color: var(--accent-hover); }
 
 #typing { flex: none; min-height: 20px; padding: 0 22px; font-size: 12px; color: var(--muted); font-style: italic; }
 
-#composer-wrap { flex: none; padding: 2px 20px 16px; }
+#composer-wrap { flex: none; padding: 2px 20px 14px; }
 .composer-card {
-  display: flex; gap: 12px; align-items: flex-end;
+  display: flex; gap: 10px; align-items: flex-end;
   background: var(--surface); border: 1px solid var(--border-2);
-  border-radius: 12px; padding: 10px 12px;
+  border-radius: 14px; padding: 8px 8px 8px 16px;
   transition: border-color .12s, box-shadow .12s;
 }
 .composer-card:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 #composer {
   flex: 1; background: transparent; border: none; outline: none; resize: none;
-  color: var(--text); font: inherit; line-height: 1.5; max-height: 160px;
+  color: var(--text); font: inherit; line-height: 1.5; max-height: 160px; padding: 7px 0;
 }
 #composer::placeholder { color: #6b7280; }
-.composer-side { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex: none; }
-.composer-hint { font-size: 10.5px; color: var(--muted); text-align: right; line-height: 1.45; }
+.composer-send {
+  width: 38px; height: 38px; border-radius: 11px; border: none; flex: none;
+  background: var(--accent); color: #fff; display: grid; place-items: center; cursor: pointer;
+  transition: background .12s, transform .06s;
+}
+.composer-send:hover { background: var(--accent-hover); }
+.composer-send:active { transform: scale(.94); }
+.composer-send .ic { vertical-align: 0; }
+.composer-hint { font-size: 10.5px; color: var(--muted); text-align: right; padding: 5px 6px 0; }
+.composer-hint b { font-weight: 600; color: #a7adbb; }
 .mute-note {
   display: flex; align-items: center; gap: 9px;
   background: rgba(223, 162, 60, .1); border: 1px solid rgba(223, 162, 60, .3); border-radius: 10px;
@@ -464,41 +507,42 @@ a { color: var(--accent-hover); }
 .toast.error { border-left-color: var(--err); }
 @keyframes toast-in { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
 
-/* ---------- Панель звонка ---------- */
+/* ---------- Окно звонка (единый вид с голосовой комнатой) ---------- */
 
 #call-audio { display: none; }
-#call-root { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 150; width: min(760px, 94vw); }
-.call-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-  background: var(--surface-2); border: 1px solid var(--border-2); border-radius: 12px;
-  padding: 11px 16px; box-shadow: 0 16px 40px rgba(0, 0, 0, .5); animation: toast-in .15s ease-out;
-}
-.call-bar.incoming { border-color: var(--accent); }
-.call-bar.active { border-color: var(--ok); }
-.call-info { display: flex; align-items: center; gap: 9px; font-size: 13.5px; min-width: 0; }
-.call-info b { font-weight: 700; }
-.call-ico { color: var(--accent); display: grid; place-items: center; }
-.call-bar.active .call-ico { color: var(--ok); }
-.call-actions { display: flex; gap: 8px; flex: none; flex-wrap: wrap; }
+#call-root { position: fixed; inset: 0; z-index: 190; background: #0a0b0d; }
+#call-root.hidden { display: none; }
+#call-root .vr-title .ic { color: var(--accent); }
 
-/* ---------- Демонстрация экрана ---------- */
+.call-incoming {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+}
+.call-incoming .ci-ava .vr-ava { width: 128px; height: 128px; font-size: 44px; animation: ci-pulse 1.6s ease-in-out infinite; }
+@keyframes ci-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(208,64,75,.35); }
+  50% { box-shadow: 0 0 0 22px rgba(208,64,75,0); }
+}
+.call-incoming .ci-name { font-size: 22px; font-weight: 700; }
+.call-incoming .ci-sub { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+.call-incoming .ci-sub .ic { color: var(--accent); }
+.call-incoming .ci-actions { display: flex; gap: 26px; margin-top: 18px; }
+.vr-btn.accept { background: var(--ok); border-color: var(--ok); color: #fff; }
 
-#screen-root { position: fixed; right: 16px; bottom: 16px; z-index: 140; }
-.screen-panel {
-  width: min(520px, 62vw); background: var(--surface-2); border: 1px solid var(--border-2);
-  border-radius: 12px; overflow: hidden; box-shadow: 0 20px 50px rgba(0, 0, 0, .55);
-  animation: toast-in .15s ease-out;
+#call-mini {
+  position: fixed; left: 16px; bottom: 16px; z-index: 180; display: flex; align-items: center; gap: 6px;
+  background: var(--surface-2); border: 1px solid var(--accent); border-radius: 12px; padding: 8px 12px;
+  box-shadow: 0 14px 36px rgba(0,0,0,.5);
 }
-.screen-panel.big { width: min(1100px, calc(100vw - 32px)); }
-.screen-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 9px 12px; border-bottom: 1px solid var(--border);
-}
-.screen-title { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--text); min-width: 0; }
-.screen-title .ic { color: var(--ok); flex: none; }
-.screen-actions { display: flex; gap: 6px; flex: none; }
-#screen-video { display: block; width: 100%; max-height: 62vh; background: #000; cursor: zoom-in; object-fit: contain; }
-.screen-panel.big #screen-video { cursor: zoom-out; }
+#call-mini .vm-title { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; margin-right: 6px; }
+#call-mini .vm-title .ic { color: var(--accent); }
+#call-mini .vm-leave { color: var(--accent); }
+
+/* Демонстрация экрана показывается внутри окна звонка; отдельная панель не нужна. */
+#screen-root { display: none; }
+
+/* Говорящий участник подсвечивается зелёным. */
+.vr-tile.speaking { border-color: var(--ok); box-shadow: 0 0 0 2px var(--ok), 0 0 22px rgba(70,176,124,.35); }
+.vr-tile.speaking .vr-name .ic { color: var(--ok); }
 
 /* ---------- Бейдж создателя и карточка профиля ---------- */
 

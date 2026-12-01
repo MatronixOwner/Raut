@@ -859,3 +859,56 @@ func TestRemoteProxy(t *testing.T) {
 	// Недоступный сервер — понятная ошибка, а не зависание.
 	local.doJSON("POST", "/api/remote/connect", map[string]any{"url": "http://127.0.0.1:1"}, "", 400)
 }
+
+// TestDM — личные сообщения: диалог двух пользователей вне серверов.
+func TestDM(t *testing.T) {
+	e := newTestEnv(t)
+	aTok, aID := e.register("Аня")
+	bTok, bID := e.register("Борис")
+
+	aWS := e.wsConnect(aTok)
+	bWS := e.wsConnect(bTok)
+
+	// Аня открывает диалог с Борисом по нику.
+	out := e.doJSON("POST", "/api/dm", map[string]any{"username": "Борис"}, aTok, 201)
+	g := out["guild"].(map[string]any)
+	if g["kind"] != "dm" {
+		t.Fatalf("диалог должен быть kind=dm: %v", g)
+	}
+	gid := int64(g["id"].(float64))
+	if out["partner"].(map[string]any)["id"].(float64) != float64(bID) {
+		t.Fatalf("собеседник должен быть Борис: %v", out["partner"])
+	}
+	// Обоим пришло уведомление о новом диалоге.
+	if ev := dataOf(expectEvent(t, aWS, "dm.new")); int64(ev["guild"].(map[string]any)["id"].(float64)) != gid {
+		t.Fatalf("Аня должна получить dm.new")
+	}
+	expectEvent(t, bWS, "dm.new")
+
+	// Повторное открытие возвращает тот же диалог.
+	out2 := e.doJSON("POST", "/api/dm", map[string]any{"username": "борис"}, aTok, 200)
+	if int64(out2["guild"].(map[string]any)["id"].(float64)) != gid {
+		t.Fatalf("повторный DM должен вернуть тот же диалог")
+	}
+
+	// Список диалогов Ани содержит Бориса.
+	list := e.doList("GET", "/api/dm", aTok, 200)
+	if len(list) != 1 || int64(list[0]["id"].(float64)) != gid {
+		t.Fatalf("список DM должен содержать один диалог: %v", list)
+	}
+
+	// Канал диалога: Аня пишет, Борис получает в реальном времени.
+	detail := e.doJSON("GET", fmt.Sprintf("/api/guilds/%d", gid), nil, aTok, 200)
+	chs := detail["channels"].([]any)
+	cid := int64(chs[0].(map[string]any)["id"].(float64))
+	e.doJSON("POST", fmt.Sprintf("/api/channels/%d/messages", cid), map[string]any{"content": "привет!"}, aTok, 201)
+	ev := dataOf(expectEvent(t, bWS, "message.new"))
+	if ev["content"] != "привет!" || int64(ev["author"].(map[string]any)["id"].(float64)) != aID {
+		t.Fatalf("Борис должен получить сообщение от Ани: %v", ev)
+	}
+
+	// Нельзя открыть диалог с самим собой и с несуществующим ником.
+	e.doJSON("POST", "/api/dm", map[string]any{"username": "Аня"}, aTok, 400)
+	e.doJSON("POST", "/api/dm", map[string]any{"username": "НетТакого"}, aTok, 404)
+	_ = aID
+}

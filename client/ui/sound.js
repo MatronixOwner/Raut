@@ -100,8 +100,40 @@
   window.addEventListener('pointerdown', unlockOnce);
   window.addEventListener('keydown', unlockOnce);
 
+  // Измеритель громкости потока: вызывает onSpeaking(true/false), когда участник
+  // начинает/перестаёт говорить (для зелёной подсветки плитки). Без AudioContext
+  // (тесты) — безопасная заглушка.
+  let meterCtx = null;
+  function meter(stream, onSpeaking) {
+    if (!AC || !stream || !stream.getAudioTracks || stream.getAudioTracks().length === 0) {
+      return () => {};
+    }
+    try {
+      if (!meterCtx) meterCtx = new AC();
+      if (meterCtx.state === 'suspended') { const p = meterCtx.resume(); if (p && p.catch) p.catch(() => {}); }
+      const src = meterCtx.createMediaStreamSource(stream);
+      const an = meterCtx.createAnalyser();
+      an.fftSize = 512;
+      src.connect(an);
+      const buf = new Uint8Array(an.fftSize);
+      let speaking = false, quiet = 0;
+      const timer = setInterval(() => {
+        an.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
+        const rms = Math.sqrt(sum / buf.length);
+        if (!speaking && rms > 0.07) { speaking = true; quiet = 0; onSpeaking(true); }
+        else if (speaking) {
+          if (rms < 0.04) { quiet++; if (quiet > 4) { speaking = false; onSpeaking(false); } }
+          else quiet = 0;
+        }
+      }, 90);
+      return () => { clearInterval(timer); try { src.disconnect(); } catch (e) {} if (speaking) onSpeaking(false); };
+    } catch (e) { return () => {}; }
+  }
+
   window.RautSound = {
-    play, startRing, stopRing, unlock,
+    play, startRing, stopRing, unlock, meter,
     setEnabled, setVolume,
     get enabled() { return enabled; },
     get volume() { return volume; },

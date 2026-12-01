@@ -116,6 +116,10 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/channels/{id}/messages", s.authed(s.handlePostMessage))
 	m.HandleFunc("DELETE /api/messages/{id}", s.authed(s.handleDeleteMessage))
 
+	// Личные сообщения (DM).
+	m.HandleFunc("GET /api/dm", s.authed(s.handleDMList))
+	m.HandleFunc("POST /api/dm", s.authed(s.handleDMCreate))
+
 	// Приглашения.
 	m.HandleFunc("POST /api/guilds/{id}/invites", s.authed(s.handleCreateInvite))
 	m.HandleFunc("GET /api/invites/{code}", s.authed(s.handleInviteInfo))

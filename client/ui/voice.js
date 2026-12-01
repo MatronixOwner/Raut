@@ -44,6 +44,7 @@ async function joinVoice(channelId, channelName) {
   VR = {
     channelId, channelName, people: new Map(), peers: new Map(),
     local, muted: false, sharing: false, screen: null, minimized: false,
+    localMeter: meterStream(local, S.me.id),
   };
   // Себя — в список участников.
   VR.people.set(S.me.id, {
@@ -63,6 +64,7 @@ function leaveVoice() {
 function teardownVoice() {
   if (!VR) return;
   vsnd('disconnect');
+  if (VR.localMeter) VR.localMeter();
   VR.peers.forEach((p) => closePeer(p));
   if (VR.local) VR.local.getTracks().forEach((t) => t.stop());
   if (VR.screen) VR.screen.getTracks().forEach((t) => t.stop());
@@ -99,8 +101,11 @@ function makePeer(uid) {
         peer.audio.autoplay = true;
         document.body.appendChild(peer.audio);
       }
-      peer.audio.srcObject = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+      const stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+      peer.audio.srcObject = stream;
       const pr = peer.audio.play(); if (pr && pr.catch) pr.catch(() => {});
+      if (peer.meter) peer.meter();
+      peer.meter = meterStream(stream, uid);
     }
   };
   pc.onconnectionstatechange = () => {
@@ -112,6 +117,7 @@ function makePeer(uid) {
 
 function closePeer(peer) {
   if (!peer) return;
+  if (peer.meter) { peer.meter(); peer.meter = null; }
   try { peer.pc.close(); } catch (e) {}
   if (peer.audio) { peer.audio.srcObject = null; peer.audio.remove(); }
 }

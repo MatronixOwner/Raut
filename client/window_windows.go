@@ -81,10 +81,11 @@ func runDesktopWindow(url, dataPath string, logger *log.Logger, stop <-chan os.S
 		AutoFocus: true,
 		DataPath:  dataPath,
 		WindowOptions: webview2.WindowOptions{
-			Title:  "Raut — чат для своих · v" + version,
-			Width:  1280,
-			Height: 840,
-			Center: true,
+			Title:      "Raut",
+			Width:      1280,
+			Height:     840,
+			Center:     true,
+			Borderless: true, // своя панель заголовка с кнопками (рисует интерфейс)
 			// IconId 0 → окно берёт иконку из ресурса 32512 (наша иконка).
 		},
 	})
@@ -93,6 +94,16 @@ func runDesktopWindow(url, dataPath string, logger *log.Logger, stop <-chan os.S
 		return false
 	}
 	defer w.Destroy()
+
+	// Мосты для собственной панели заголовка: интерфейс вызывает эти функции
+	// из JS (кнопки «свернуть», «развернуть/восстановить», «закрыть», перетаскивание).
+	_ = w.Bind("rautWinMinimize", func() { w.WindowMinimize() })
+	_ = w.Bind("rautWinMaximize", func() bool { return w.WindowMaximizeToggle() })
+	_ = w.Bind("rautWinIsMaximized", func() bool { return w.WindowIsMaximized() })
+	_ = w.Bind("rautWinClose", func() { w.Destroy() })
+	_ = w.Bind("rautWinDrag", func() { w.WindowDrag() })
+	// Признак нативного окна: интерфейс показывает свою панель заголовка.
+	w.Init(`window.__RAUT_NATIVE__ = true;`)
 
 	// Ctrl+C / SIGTERM в консоли тоже закрывают окно.
 	done := make(chan struct{})

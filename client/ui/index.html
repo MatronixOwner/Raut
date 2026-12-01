@@ -3,16 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Raut — чат для своих</title>
+<title>Raut</title>
 <link rel="stylesheet" href="/style.css?v=__VER__">
 <link rel="icon" type="image/png" href="/icon.png">
 </head>
 <body>
+<div id="titlebar" class="hidden">
+  <img class="tb-icon" src="/icon.png" alt="">
+  <span class="tb-title">Raut</span>
+  <div class="tb-drag" id="tb-drag"></div>
+  <div class="tb-btns">
+    <button class="tb-btn" id="tb-min" title="Свернуть"></button>
+    <button class="tb-btn" id="tb-max" title="Развернуть на весь экран"></button>
+    <button class="tb-btn close" id="tb-close" title="Закрыть Raut"></button>
+  </div>
+</div>
 <div id="app">
   <div id="auth-view" class="hidden"></div>
   <div id="main-view" class="hidden">
     <header id="topbar">
-      <div class="brand" title="Raut — чат для своих">
+      <div class="brand" title="Raut">
         <img class="brand-icon" src="/icon.png" alt="">
         <span class="brand-name">Raut</span>
       </div>
@@ -39,13 +49,14 @@
     </div>
   </div>
 </div>
-<div id="call-root"></div>
+<div id="call-root" class="hidden"></div>
 <div id="screen-root"></div>
 <div id="voice-root" class="hidden"></div>
 <audio id="call-audio" autoplay></audio>
 <div id="modal-root"></div>
 <div id="toast-root"></div>
 <script src="/icons.js?v=__VER__"></script>
+<script src="/titlebar.js?v=__VER__"></script>
 <script src="/sound.js?v=__VER__"></script>
 <script src="/api.js?v=__VER__"></script>
 <script src="/app.js?v=__VER__"></script>

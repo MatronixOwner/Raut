@@ -51,6 +51,7 @@ type webview struct {
 	mainthread uintptr
 	browser    browser
 	autofocus  bool
+	borderless bool
 	maxsz      w32.Point
 	minsz      w32.Point
 	m          sync.Mutex
@@ -59,11 +60,12 @@ type webview struct {
 }
 
 type WindowOptions struct {
-	Title  string
-	Width  uint
-	Height uint
-	IconId uint
-	Center bool
+	Title      string
+	Width      uint
+	Height     uint
+	IconId     uint
+	Center     bool
+	Borderless bool // окно без стандартной рамки/заголовка (кастомный titlebar)
 }
 
 type WebViewOptions struct {
@@ -243,12 +245,29 @@ func wndproc(hwnd, msg, wp, lp uintptr) uintptr {
 			w.Terminate()
 		case w32.WMGetMinMaxInfo:
 			lpmmi := (*w32.MinMaxInfo)(unsafe.Pointer(lp))
+			if w.borderless {
+				// Разворот окна без рамки должен занимать рабочую область
+				// монитора (не перекрывать панель задач).
+				const MONITOR_DEFAULTTONEAREST = 2
+				hmon, _, _ := w32.User32MonitorFromWindow.Call(hwnd, MONITOR_DEFAULTTONEAREST)
+				if hmon != 0 {
+					mi := w32.MonitorInfo{CbSize: uint32(unsafe.Sizeof(w32.MonitorInfo{}))}
+					if r, _, _ := w32.User32GetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&mi))); r != 0 {
+						lpmmi.PtMaxPosition = w32.Point{X: mi.RcWork.Left - mi.RcMonitor.Left, Y: mi.RcWork.Top - mi.RcMonitor.Top}
+						lpmmi.PtMaxSize = w32.Point{X: mi.RcWork.Right - mi.RcWork.Left, Y: mi.RcWork.Bottom - mi.RcWork.Top}
+						lpmmi.PtMaxTrackSize = lpmmi.PtMaxSize
+					}
+				}
+			}
 			if w.maxsz.X > 0 && w.maxsz.Y > 0 {
 				lpmmi.PtMaxSize = w.maxsz
 				lpmmi.PtMaxTrackSize = w.maxsz
 			}
 			if w.minsz.X > 0 && w.minsz.Y > 0 {
 				lpmmi.PtMinTrackSize = w.minsz
+			}
+			if w.borderless && w.minsz.X == 0 {
+				lpmmi.PtMinTrackSize = w32.Point{X: 720, Y: 480}
 			}
 		default:
 			r, _, _ := w32.User32DefWindowProcW.Call(hwnd, msg, wp, lp)
@@ -317,11 +336,18 @@ func (w *webview) CreateWithOptions(opts WindowOptions) bool {
 		posY = w32.CW_USEDEFAULT
 	}
 
+	w.borderless = opts.Borderless
+	style := uintptr(0xCF0000) // WS_OVERLAPPEDWINDOW
+	if opts.Borderless {
+		// WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX:
+		// без заголовка/рамки, но с возможностью изменения размера и сворачивания.
+		style = 0x80000000 | 0x00040000 | 0x00020000 | 0x00010000
+	}
 	w.hwnd, _, _ = w32.User32CreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(windowName)),
-		0xCF0000, // WS_OVERLAPPEDWINDOW
+		style,
 		uintptr(posX),
 		uintptr(posY),
 		uintptr(windowWidth),
@@ -332,6 +358,12 @@ func (w *webview) CreateWithOptions(opts WindowOptions) bool {
 		0,
 	)
 	setWindowContext(w.hwnd, w)
+
+	if opts.Borderless {
+		// Заставляем систему пересчитать не-клиентскую область (убрать рамку).
+		const swp = 0x0001 | 0x0002 | 0x0004 | 0x0020 // NOSIZE|NOMOVE|NOZORDER|FRAMECHANGED
+		_, _, _ = w32.User32SetWindowPos.Call(w.hwnd, 0, 0, 0, 0, 0, swp)
+	}
 
 	_, _, _ = w32.User32ShowWindow.Call(w.hwnd, w32.SWShow)
 	_, _, _ = w32.User32UpdateWindow.Call(w.hwnd)

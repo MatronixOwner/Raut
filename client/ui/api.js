@@ -39,6 +39,8 @@ const S = {
   pendingInvite: null,
   lastTypingSent: 0,
   voice: {},             // channelId -> участники голосовой комнаты
+  dms: [],               // список личных диалогов [{id, partner, online}]
+  dmMode: false,         // открыт ли раздел «Личные сообщения»
 };
 
 class ApiError extends Error {

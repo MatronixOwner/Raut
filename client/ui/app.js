@@ -279,9 +279,11 @@ function parseInviteHash() {
 
 function renderRail() {
   const rail = $('#guild-rail');
-  let html = '';
-  for (const g of S.guilds) {
-    html += `<button class="guild-tab ${g.id === S.guildId ? 'active' : ''}" data-guild="${g.id}" title="${esc(g.name)}">
+  const dmUnread = S.dms.some((d) => S.unreadGuilds.has(d.id));
+  let html = `<button class="guild-tab home ${S.dmMode ? 'active' : ''}" data-action="dm-home" title="Личные сообщения">
+    ${icon('message-circle', 16)}<span class="g-label">Личные</span>${dmUnread ? '<span class="dot"></span>' : ''}</button>`;
+  for (const g of S.guilds.filter((x) => x.kind !== 'dm')) {
+    html += `<button class="guild-tab ${!S.dmMode && g.id === S.guildId ? 'active' : ''}" data-guild="${g.id}" title="${esc(g.name)}">
       <span class="g-tile">${esc(initials(g.name))}</span>
       <span class="g-label">${esc(g.name)}</span>
       ${S.unreadGuilds.has(g.id) ? '<span class="dot"></span>' : ''}
@@ -292,11 +294,83 @@ function renderRail() {
   rail.innerHTML = html;
 }
 
+/* ---------- Личные сообщения (DM) ---------- */
+
+async function loadDMs() {
+  try { S.dms = await api('GET', '/api/dm'); } catch (e) { S.dms = []; }
+}
+
+async function openDMHome() {
+  S.dmMode = true;
+  S.guildId = null; S.detail = null; S.channelId = null; S.messages = [];
+  await loadDMs();
+  renderRail(); renderSidebar(); renderUserPanel();
+  if (S.dms.length) { await selectDM(S.dms[0].id); }
+  else renderEmptyChat();
+}
+
+async function selectDM(id) {
+  S.dmMode = true;
+  if (S.guildId === id && S.detail) { renderSidebar(); return; }
+  S.guildId = id; S.channelId = null; S.messages = [];
+  S.unreadGuilds.delete(id);
+  S.detail = null;
+  renderRail();
+  await loadGuild();
+}
+
+function renderDMSidebar() {
+  const header = $('#guild-header');
+  const list = $('#channel-list');
+  header.innerHTML = `<span class="g-name">Личные сообщения</span>
+    <div class="g-actions"><button class="icon-btn" data-action="add-friend" title="Добавить друга по нику">${icon('user-plus', 15)} друг</button></div>`;
+  let html = '<div class="ch-section"><span>Диалоги</span></div>';
+  if (!S.dms.length) html += '<div class="ch-empty">Пока нет диалогов.<br>Нажмите «друг», чтобы добавить собеседника по нику.</div>';
+  for (const d of S.dms) {
+    const p = d.partner;
+    html += `<div class="channel dm ${d.id === S.guildId ? 'active' : ''}" data-dm="${d.id}" title="Открыть диалог">
+      <span class="dm-ava">${avatarHTML(p, 28)}${d.online ? '<span class="online-dot"></span>' : ''}</span>
+      <span class="ch-name">${esc(p.username)} ${founderBadge(p)}</span>
+      ${S.unreadGuilds.has(d.id) ? '<span class="unread-dot"></span>' : ''}
+    </div>`;
+  }
+  list.innerHTML = html;
+}
+
+function addFriendModal() {
+  openModal('Добавить друга', `
+    <p class="modal-text">Введите ник друга — откроется личный диалог. В нём можно переписываться и звонить напрямую, вне серверов.</p>
+    <div class="field" style="margin-top:12px"><label>Ник друга</label>
+      <input type="text" id="f-name" maxlength="32" placeholder="Например, MertBers"></div>
+    <div class="modal-actions">
+      <button class="btn secondary" data-x="cancel">Отмена</button>
+      <button class="btn" data-x="ok">${icon('message-circle', 15)} Открыть диалог</button>
+    </div>`, {
+    onMount(ov) {
+      ov.querySelector('[data-x=cancel]').onclick = closeModal;
+      const submit = async () => {
+        const name = ov.querySelector('#f-name').value.trim();
+        if (!name) { toast('Введите ник друга', 'error'); return; }
+        try {
+          const res = await api('POST', '/api/dm', { username: name });
+          closeModal();
+          await loadDMs();
+          await selectDM(res.guild.id);
+          toast('Диалог открыт', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      };
+      ov.querySelector('[data-x=ok]').onclick = submit;
+      ov.querySelector('#f-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    },
+  });
+}
+
 /* ---------- Рендер: сайдбар ---------- */
 
 function renderSidebar() {
   const header = $('#guild-header');
   const list = $('#channel-list');
+  if (S.dmMode) { renderDMSidebar(); return; }
   if (!S.detail) {
     header.innerHTML = '<span class="g-name" style="color:var(--muted)">Raut</span>';
     list.innerHTML = '';
@@ -360,12 +434,19 @@ function renderUserPanel() {
       <div class="u-status">${S.me.status ? esc(S.me.status) : 'в сети'}</div>
     </div>
     <button class="icon-btn" data-action="toggle-sound" title="${soundOn() ? 'Звуки включены — нажмите, чтобы выключить' : 'Звуки выключены — нажмите, чтобы включить'}">${icon(soundOn() ? 'volume-2' : 'volume-x', 16)}</button>
-    <button class="icon-btn" data-action="profile" title="Профиль и настройки">${icon('settings', 16)}</button>
-    <button class="icon-btn" data-action="logout" title="Выйти">${icon('log-out', 16)}</button>`;
+    <button class="icon-btn" data-action="profile" title="Профиль и настройки">${icon('settings', 16)}</button>`;
 }
 
 function soundOn() { return !!(window.RautSound && window.RautSound.enabled); }
 function snd(name) { if (window.RautSound) window.RautSound.play(name); }
+
+// Зелёная подсветка плитки говорящего (используется в звонках и комнатах).
+function setSpeaking(uid, on) {
+  document.querySelectorAll('.vr-tile[data-uid="' + uid + '"]').forEach((t) => t.classList.toggle('speaking', !!on));
+}
+function meterStream(stream, uid) {
+  return window.RautSound ? window.RautSound.meter(stream, (on) => setSpeaking(uid, on)) : () => {};
+}
 
 /* ---------- Рендер: чат ---------- */
 
@@ -378,6 +459,17 @@ function renderChatHeader() {
   const h = $('#chat-header');
   const c = activeChannel();
   if (!c) { h.innerHTML = ''; return; }
+  if (S.detail && S.detail.guild.kind === 'dm') {
+    const m = S.detail.members.find((x) => x.user.id !== S.me.id);
+    const pu = m ? m.user : { username: 'Диалог' };
+    h.innerHTML = `<span class="hash">${icon('at-sign', 18)}</span><span class="chat-title">${esc(pu.username)}</span>
+      <span class="chat-sub">личные сообщения${m && m.online ? ' · в сети' : ''}</span>
+      <span class="spacer"></span>
+      <button class="btn small" id="dm-call" ${m && m.online ? '' : 'disabled title="Собеседник не в сети"'}>${icon('phone', 15)} Позвонить</button>`;
+    const cb = h.querySelector('#dm-call');
+    if (cb && m) cb.onclick = () => { if (window.RautCall) window.RautCall.start(m.user.id); };
+    return;
+  }
   const canManage = hasPerm(PERMS.MANAGE_CHANNELS);
   const n = S.detail ? S.detail.members.length : 0;
   h.innerHTML = `<span class="hash">${icon('hash', 18)}</span><span class="chat-title">${esc(c.name)}</span>
@@ -490,19 +582,19 @@ function renderComposer() {
     wrap.innerHTML = '<div class="mute-note">У вашей роли нет права отправлять сообщения в этом канале.</div>';
     return;
   }
-  const existing = wrap.querySelector('#composer');
-  if (existing) {
-    existing.placeholder = `Написать в «${c.name}»…`;
-    return;
+  let ph = `Написать в #${c.name}…`;
+  if (S.detail && S.detail.guild.kind === 'dm') {
+    const m = S.detail.members.find((x) => x.user.id !== S.me.id);
+    ph = m ? `Написать ${m.user.username}…` : 'Написать сообщение…';
   }
+  const existing = wrap.querySelector('#composer');
+  if (existing) { existing.placeholder = ph; return; }
   wrap.innerHTML = `
     <div class="composer-card">
-      <textarea id="composer" rows="1" maxlength="2000" placeholder="Написать в «${esc(c.name)}»…"></textarea>
-      <div class="composer-side">
-        <button class="btn send" id="send-btn" title="Отправить сообщение">${icon('send', 15)} Отправить</button>
-        <span class="composer-hint">Enter — отправить<br>Shift+Enter — новая строка</span>
-      </div>
-    </div>`;
+      <textarea id="composer" rows="1" maxlength="2000" placeholder="${esc(ph)}"></textarea>
+      <button class="composer-send" id="send-btn" title="Отправить (Enter)">${icon('send', 18)}</button>
+    </div>
+    <div class="composer-hint"><b>Enter</b> — отправить · <b>Shift+Enter</b> — новая строка</div>`;
   $('#send-btn').onclick = sendMessage;
   const ta = $('#composer');
   ta.addEventListener('keydown', (e) => {
@@ -537,7 +629,7 @@ function renderTyping() {
 
 function renderMembers() {
   const box = $('#members');
-  if (!S.detail) { box.innerHTML = ''; box.classList.add('hidden'); return; }
+  if (!S.detail || S.detail.guild.kind === 'dm') { box.innerHTML = ''; box.classList.add('hidden'); return; }
   box.classList.toggle('hidden', !S.membersOpen);
   const online = [], offline = [];
   for (const m of S.detail.members) (m.online ? online : offline).push(m);
@@ -574,6 +666,7 @@ function renderAll() {
 /* ---------- Действия ---------- */
 
 async function selectGuild(id) {
+  S.dmMode = false;
   if (S.guildId === id && S.detail) return;
   S.guildId = id;
   S.channelId = null;
@@ -1294,6 +1387,11 @@ function profileModal() {
         <button class="btn small secondary" data-x="sound-test">Проверить</button>
       </div>
     </div>
+    <div class="section-title">Сессия</div>
+    <p class="modal-text" style="font-size:13px">Выход завершит сеанс на этом компьютере. Чтобы войти снова, понадобятся ник и пароль — держите их под рукой.</p>
+    <div class="mod-actions">
+      <button class="btn small secondary" data-x="logout">${icon('log-out', 14)} Выйти из аккаунта</button>
+    </div>
     <div class="section-title">Мои данные (152-ФЗ)</div>
     <p class="modal-text" style="font-size:13px">Согласие на обработку ПДн дано ${fmtDateTime(u.consent_at)} (версия политики ${esc(u.consent_version || '1.0')}).
     Вы можете выгрузить свои данные или удалить аккаунт — сообщения будут обезличены.</p>
@@ -1403,6 +1501,12 @@ function profileModal() {
           URL.revokeObjectURL(a.href);
         } catch (e) { toast(e.message, 'error'); }
       };
+      ov.querySelector('[data-x=logout]').onclick = () => {
+        confirmModal('Выйти из аккаунта?', 'Сеанс на этом компьютере будет завершён. Для входа снова понадобятся ник и пароль.', async () => {
+          closeModal();
+          await doLogout();
+        }, { yesLabel: 'Выйти' });
+      };
       ov.querySelector('[data-x=delete-me]').onclick = () => {
         confirmModal('Удалить аккаунт?', 'Ник, пароль, аватар и оформление профиля будут стёрты, сообщения обезличены. Это действие необратимо.', async () => {
           await api('DELETE', '/api/me');
@@ -1436,9 +1540,14 @@ function handleEvent(ev) {
       S.guilds = d.guilds || [];
       cacheUser(S.me);
       if (S.guildId && !S.guilds.some((g) => g.id === S.guildId)) { S.guildId = null; S.detail = null; }
-      if (!S.guildId && S.guilds.length) S.guildId = S.guilds[0].id;
+      const firstServer = S.guilds.find((g) => g.kind !== 'dm');
+      if (!S.guildId && firstServer) S.guildId = firstServer.id;
       renderRail();
       renderUserPanel();
+      loadDMs().then(() => {
+        renderRail();
+        if (!S.guildId && S.dms.length) openDMHome();
+      });
       if (S.guildId) loadGuild();
       else renderEmptyChat();
       if (S.pendingInvite) {
@@ -1449,11 +1558,18 @@ function handleEvent(ev) {
       break;
     }
     case 'guild.joined': {
+      if (d.kind === 'dm') { loadDMs().then(() => { renderRail(); if (S.dmMode) renderSidebar(); }); break; }
       if (!S.guilds.some((g) => g.id === d.id)) {
         S.guilds.push(d);
         renderRail();
         if (!S.guildId) selectGuild(d.id);
       }
+      break;
+    }
+    case 'dm.new': {
+      loadDMs().then(() => { renderRail(); if (S.dmMode) renderSidebar(); });
+      toast('Новый личный диалог');
+      snd('message');
       break;
     }
     case 'guild.left':
@@ -1565,6 +1681,8 @@ function handleEvent(ev) {
         const m = memberById(d.user_id);
         if (m) { m.online = d.online; renderMembers(); }
       }
+      const dm = S.dms.find((x) => x.partner && x.partner.id === d.user_id);
+      if (dm) { dm.online = d.online; if (S.dmMode) { renderSidebar(); renderChatHeader(); } }
       if (window.RautCall) window.RautCall.onPresence(d);
       break;
     }
@@ -1636,6 +1754,8 @@ document.addEventListener('click', async (e) => {
   if (actionEl) {
     const a = actionEl.dataset.action;
     if (a === 'new-guild') newGuildModal();
+    else if (a === 'dm-home') openDMHome();
+    else if (a === 'add-friend') addFriendModal();
     else if (a === 'join-guild') joinModal(S.pendingInvite || '');
     else if (a === 'invite') inviteModal();
     else if (a === 'settings') settingsModal('overview');
@@ -1663,6 +1783,8 @@ document.addEventListener('click', async (e) => {
     }
     return;
   }
+  const dmEl = t.closest('[data-dm]');
+  if (dmEl) { selectDM(Number(dmEl.dataset.dm)); return; }
   const guildEl = t.closest('[data-guild]');
   if (guildEl) { selectGuild(Number(guildEl.dataset.guild)); return; }
   const chEdit = t.closest('[data-edit-channel]');

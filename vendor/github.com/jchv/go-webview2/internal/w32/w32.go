@@ -44,6 +44,11 @@ var (
 	User32SetWindowPos       = user32.NewProc("SetWindowPos")
 	User32IsDialogMessage    = user32.NewProc("IsDialogMessage")
 	User32GetAncestor        = user32.NewProc("GetAncestor")
+	User32SendMessageW       = user32.NewProc("SendMessageW")
+	User32ReleaseCapture     = user32.NewProc("ReleaseCapture")
+	User32IsZoomed           = user32.NewProc("IsZoomed")
+	User32MonitorFromWindow  = user32.NewProc("MonitorFromWindow")
+	User32GetMonitorInfoW    = user32.NewProc("GetMonitorInfoW")
 )
 
 const (
@@ -73,7 +78,15 @@ const (
 )
 
 const (
-	SWShow = 5
+	SWShow      = 5
+	SWMinimize  = 6
+	SWMaximize  = 3
+	SWRestore   = 9
+	WMSysCommand = 0x0112
+	SCMinimize  = 0xF020
+	SCMaximize  = 0xF030
+	SCRestore   = 0xF120
+	HTCaption   = 2
 )
 
 const (
@@ -150,6 +163,13 @@ type MinMaxInfo struct {
 	PtMaxPosition  Point
 	PtMinTrackSize Point
 	PtMaxTrackSize Point
+}
+
+type MonitorInfo struct {
+	CbSize    uint32
+	RcMonitor Rect
+	RcWork    Rect
+	DwFlags   uint32
 }
 
 type Point struct {

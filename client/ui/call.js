@@ -35,6 +35,7 @@ async function secureContextHint() {
 }
 
 function setupPC() {
+  if (call.local) call.localMeter = meterStream(call.local, S.me.id);
   call.pc = new RTCPeerConnection({ iceServers: [] }); // локальная сеть: без внешних STUN
   call.pc.onicecandidate = (e) => {
     if (e.candidate && call) {
@@ -63,6 +64,8 @@ function setupPC() {
       audio.srcObject = e.streams[0];
       const p = audio.play();
       if (p && p.catch) p.catch(() => {});
+      if (call.remoteMeter) call.remoteMeter();
+      call.remoteMeter = meterStream(e.streams[0], call.peerId);
     }
   };
   call.pc.onconnectionstatechange = () => {
@@ -73,7 +76,14 @@ function setupPC() {
         call.connected = true;
         call.start = Date.now();
         if (call.timer) clearInterval(call.timer);
-        call.timer = setInterval(renderCall, 1000);
+        // Обновляем только счётчик времени, не перерисовывая плитки видео.
+        call.timer = setInterval(() => {
+          const el = document.querySelector('#call-root .vr-count');
+          if (el && call && call.connected && call.start) {
+            const s = Math.floor((Date.now() - call.start) / 1000);
+            el.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+          }
+        }, 1000);
         cring(false); csnd('connect');
         renderCall();
       }
@@ -156,6 +166,8 @@ function declineCall() {
 function endCall(notify) {
   if (!call) return;
   cring(false); csnd('disconnect');
+  if (call.localMeter) call.localMeter();
+  if (call.remoteMeter) call.remoteMeter();
   if (notify && call.peerId) wsSend({ type: 'call', data: { action: 'hangup', to: call.peerId } });
   if (call.timeout) clearTimeout(call.timeout);
   if (call.timer) clearInterval(call.timer);
@@ -314,77 +326,113 @@ async function handleCallEvent(d) {
   }
 }
 
-/* ---------- Панель звонка ---------- */
+/* ---------- Окно звонка (такое же, как голосовая комната) ---------- */
+
+function callTileHTML(uid, name, avatar, o) {
+  const isMe = uid === S.me.id;
+  const ava = o.videoStream ? ''
+    : (avatar ? `<img class="vr-ava" src="${esc(avatar)}" alt="">`
+       : `<div class="vr-ava vr-ava-letter" style="background:${colorFor(uid)}">${esc(initials(name))}</div>`);
+  const video = o.videoStream ? `<video class="vr-video" data-uid="${uid}" autoplay playsinline ${isMe ? 'muted' : ''}></video>` : '';
+  return `<div class="vr-tile ${o.big ? 'big' : ''} ${o.sharing ? 'sharing' : ''}" data-uid="${uid}" data-muted="${o.muted ? 1 : 0}">
+    ${video}${ava}
+    <div class="vr-name">${o.muted ? icon('mic-off', 13) : icon('mic', 13)} ${esc(name)}${isMe ? ' (вы)' : ''}</div>
+  </div>`;
+}
+
+function callPeople() {
+  const peer = userById(call.peerId);
+  return [
+    [S.me.id, { name: S.me.username, avatar: S.me.avatar_url, muted: call.muted, sharing: call.sharing, videoStream: call.sharing ? call.screen : null }],
+    [call.peerId, { name: call.peerName, avatar: peer.avatar_url, muted: false, sharing: call.remoteSharing, videoStream: call.remoteSharing ? call.remoteScreen : null }],
+  ];
+}
 
 function renderCall() {
   const root = document.getElementById('call-root');
   if (!root) return;
-  if (!call) { root.innerHTML = ''; return; }
+  if (!call || call.minimized) { root.innerHTML = ''; root.classList.add('hidden'); renderCallMini(); return; }
+  root.classList.remove('hidden');
+  renderCallMini();
   const name = esc(call.peerName);
+
   if (call.state === 'incoming') {
-    root.innerHTML = `<div class="call-bar incoming">
-      <div class="call-info"><span class="call-ico">${icon('phone', 18)}</span> Входящий звонок · <b>${name}</b></div>
-      <div class="call-actions">
-        <button class="btn small" id="call-accept">${icon('phone', 15)} Принять</button>
-        <button class="btn small danger" id="call-decline">${icon('phone-off', 15)} Отклонить</button>
-      </div></div>`;
+    const peer = userById(call.peerId);
+    const ava = peer.avatar_url ? `<img class="vr-ava" src="${esc(peer.avatar_url)}" alt="">`
+      : `<div class="vr-ava vr-ava-letter" style="background:${colorFor(call.peerId)}">${esc(initials(call.peerName))}</div>`;
+    root.innerHTML = `<div class="vr-window"><div class="call-incoming">
+      <div class="ci-ava">${ava}</div>
+      <div class="ci-name">${name}</div>
+      <div class="ci-sub">${icon('phone', 15)} Входящий звонок…</div>
+      <div class="ci-actions">
+        <button class="vr-btn leave" id="call-decline" title="Отклонить">${icon('phone-off', 22)}</button>
+        <button class="vr-btn accept" id="call-accept" title="Принять">${icon('phone', 22)}</button>
+      </div></div></div>`;
     document.getElementById('call-accept').onclick = acceptCall;
     document.getElementById('call-decline').onclick = declineCall;
-  } else if (call.state === 'outgoing') {
-    root.innerHTML = `<div class="call-bar">
-      <div class="call-info"><span class="call-ico">${icon('phone', 18)}</span> Звоним · <b>${name}</b>…</div>
-      <div class="call-actions"><button class="btn small danger" id="call-cancel">${icon('phone-off', 15)} Отменить</button></div></div>`;
-    document.getElementById('call-cancel').onclick = () => endCall(true);
-  } else {
-    let dur = 'соединение…';
-    if (call.connected && call.start) {
-      const s = Math.floor((Date.now() - call.start) / 1000);
-      dur = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
-    }
-    const shareBtn = call.sharing
-      ? `<button class="btn small" id="call-share">${icon('monitor', 15)} Остановить показ</button>`
-      : `<button class="btn small secondary" id="call-share" ${shareSupported() && !call.remoteSharing ? '' : 'disabled'}
-          title="${!shareSupported() ? 'Браузер не поддерживает демонстрацию' : call.remoteSharing ? 'Собеседник уже показывает экран' : 'Показать свой экран собеседнику'}">${icon('monitor', 15)} Показать экран</button>`;
-    root.innerHTML = `<div class="call-bar active">
-      <div class="call-info"><span class="call-ico">${icon('phone', 18)}</span> <b>${name}</b> · ${dur}${call.muted ? ' · ' + icon('mic-off', 14) + ' вы' : ''}${call.remoteSharing ? ' · ' + icon('monitor', 14) + ' показ экрана' : ''}</div>
-      <div class="call-actions">
-        ${shareBtn}
-        <button class="btn small secondary" id="call-mute">${call.muted ? icon('mic', 15) + ' Включить микрофон' : icon('mic-off', 15) + ' Выключить микрофон'}</button>
-        <button class="btn small danger" id="call-hangup">${icon('phone-off', 15)} Завершить</button>
-      </div></div>`;
-    document.getElementById('call-share').onclick = () => { call && call.sharing ? stopShare() : startShare(); };
-    document.getElementById('call-mute').onclick = toggleMute;
-    document.getElementById('call-hangup').onclick = () => endCall(true);
+    return;
   }
+
+  let status;
+  if (call.state === 'outgoing') status = 'Звоним…';
+  else if (call.connected && call.start) {
+    const s = Math.floor((Date.now() - call.start) / 1000);
+    status = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  } else status = 'соединение…';
+
+  const people = callPeople();
+  const sharer = people.find(([uid, p]) => p.sharing && p.videoStream);
+  let stage;
+  if (sharer) {
+    const [suid, sp] = sharer;
+    const others = people.filter(([uid]) => uid !== suid);
+    stage = `<div class="vr-stage"><div class="vr-main">${callTileHTML(suid, sp.name, sp.avatar, Object.assign({ big: true }, sp))}</div>
+      <div class="vr-strip">${others.map(([uid, p]) => callTileHTML(uid, p.name, p.avatar, p)).join('')}</div></div>`;
+  } else {
+    stage = `<div class="vr-grid">${people.map(([uid, p]) => callTileHTML(uid, p.name, p.avatar, p)).join('')}</div>`;
+  }
+  const shareDisabled = !call.sharing && (call.remoteSharing || !shareSupported());
+  root.innerHTML = `<div class="vr-window">
+    <div class="vr-top">
+      <span class="vr-title">${icon('phone', 16)} ${name}</span>
+      <span class="vr-count">${status}</span>
+      <button class="icon-btn" id="call-min" title="Свернуть (звонок продолжится)">${icon('minimize', 18)}</button>
+    </div>
+    ${stage}
+    <div class="vr-bar">
+      <button class="vr-btn ${call.muted ? 'danger' : ''}" id="call-mute" title="${call.muted ? 'Включить микрофон' : 'Выключить микрофон'}">${icon(call.muted ? 'mic-off' : 'mic', 20)}</button>
+      <button class="vr-btn ${call.sharing ? 'on' : ''}" id="call-share" ${shareDisabled ? 'disabled' : ''} title="Демонстрация экрана">${icon('monitor', 20)}</button>
+      <button class="vr-btn leave" id="call-hangup" title="${call.state === 'outgoing' ? 'Отменить звонок' : 'Завершить звонок'}">${icon('phone-off', 20)}</button>
+    </div></div>`;
+  root.querySelectorAll('video.vr-video').forEach((v) => {
+    const uid = Number(v.dataset.uid);
+    const p = people.find(([id]) => id === uid);
+    if (p && p[1].videoStream) { v.srcObject = p[1].videoStream; const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); }
+  });
+  document.getElementById('call-mute').onclick = toggleMute;
+  document.getElementById('call-share').onclick = () => { call && call.sharing ? stopShare() : startShare(); };
+  document.getElementById('call-hangup').onclick = () => endCall(true);
+  document.getElementById('call-min').onclick = () => { if (call) { call.minimized = true; renderCall(); } };
 }
 
-/* ---------- Панель демонстрации экрана ---------- */
+function renderCallMini() {
+  let mini = document.getElementById('call-mini');
+  if (!call || !call.minimized) { if (mini) mini.remove(); return; }
+  if (!mini) { mini = document.createElement('div'); mini.id = 'call-mini'; document.body.appendChild(mini); }
+  mini.innerHTML = `<span class="vm-title">${icon('phone', 15)} ${esc(call.peerName)}</span>
+    <button class="icon-btn" id="cm-mute" title="${call.muted ? 'Включить микрофон' : 'Выключить микрофон'}">${icon(call.muted ? 'mic-off' : 'mic', 16)}</button>
+    <button class="icon-btn" id="cm-expand" title="Развернуть">${icon('maximize', 16)}</button>
+    <button class="icon-btn vm-leave" id="cm-leave" title="Завершить">${icon('phone-off', 16)}</button>`;
+  mini.querySelector('#cm-mute').onclick = toggleMute;
+  mini.querySelector('#cm-expand').onclick = () => { if (call) { call.minimized = false; renderCall(); } };
+  mini.querySelector('#cm-leave').onclick = () => endCall(true);
+}
 
+// Демонстрация экрана теперь показывается прямо в окне звонка (большая плитка).
 function renderScreen() {
-  const root = document.getElementById('screen-root');
-  if (!root) return;
-  const stream = call ? (call.sharing ? call.screen : call.remoteSharing ? call.remoteScreen : null) : null;
-  if (!call || !stream) { root.innerHTML = ''; return; }
-  const who = call.sharing ? 'вы показываете' : esc(call.peerName) + ' показывает';
-  root.innerHTML = `<div class="screen-panel ${call.screenBig ? 'big' : ''}">
-    <div class="screen-head">
-      <span class="screen-title">${icon('monitor', 16)} Демонстрация экрана · ${who}</span>
-      <span class="screen-actions">
-        <button class="btn small secondary" id="screen-size">${call.screenBig ? 'Свернуть' : 'Развернуть'}</button>
-        ${call.sharing ? '<button class="btn small danger" id="screen-stop">' + icon('x', 14) + ' Остановить</button>' : ''}
-      </span>
-    </div>
-    <video id="screen-video" autoplay playsinline muted></video>
-  </div>`;
-  const video = root.querySelector('#screen-video');
-  video.srcObject = stream;
-  const p = video.play();
-  if (p && p.catch) p.catch(() => {});
-  const toggleSize = () => { if (call) { call.screenBig = !call.screenBig; renderScreen(); } };
-  root.querySelector('#screen-size').onclick = toggleSize;
-  video.onclick = toggleSize;
-  const stopBtn = root.querySelector('#screen-stop');
-  if (stopBtn) stopBtn.onclick = stopShare;
+  const sr = document.getElementById('screen-root');
+  if (sr) sr.innerHTML = '';
+  renderCall();
 }
 
 /* Доступ из app.js (загружается раньше call.js). */

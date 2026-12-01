@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS guilds (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
 	owner_id INTEGER NOT NULL REFERENCES users(id),
+	kind TEXT NOT NULL DEFAULT 'server',
 	created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS channels (
@@ -155,6 +156,12 @@ func OpenStore(path string) (*Store, error) {
 		!strings.Contains(err.Error(), "duplicate column") {
 		db.Close()
 		return nil, fmt.Errorf("миграция каналов: %w", err)
+	}
+	// Миграция серверов: тип (обычный сервер / личные сообщения).
+	if _, err := db.Exec(`ALTER TABLE guilds ADD COLUMN kind TEXT NOT NULL DEFAULT 'server'`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column") {
+		db.Close()
+		return nil, fmt.Errorf("миграция серверов: %w", err)
 	}
 	st := &Store{db: db}
 	if _, err := db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, nowMs()); err != nil {
@@ -365,7 +372,7 @@ func (st *Store) CreateGuild(name string, ownerID int64) (*Guild, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`INSERT INTO guilds(name, owner_id, created_at) VALUES(?,?,?)`, name, ownerID, nowMs())
+	res, err := tx.Exec(`INSERT INTO guilds(name, owner_id, kind, created_at) VALUES(?,?,?,?)`, name, ownerID, "server", nowMs())
 	if err != nil {
 		return nil, err
 	}
@@ -383,14 +390,61 @@ func (st *Store) CreateGuild(name string, ownerID int64) (*Guild, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return &Guild{ID: gid, Name: name, OwnerID: ownerID, CreatedAt: nowMs()}, nil
+	return &Guild{ID: gid, Name: name, OwnerID: ownerID, Kind: "server", CreatedAt: nowMs()}, nil
+}
+
+// FindDM ищет существующий диалог (личные сообщения) между двумя пользователями.
+func (st *Store) FindDM(a, b int64) (*Guild, error) {
+	g := &Guild{}
+	err := st.db.QueryRow(`SELECT g.id, g.name, g.owner_id, g.kind, g.created_at FROM guilds g
+		JOIN members m1 ON m1.guild_id = g.id AND m1.user_id = ?
+		JOIN members m2 ON m2.guild_id = g.id AND m2.user_id = ?
+		WHERE g.kind = 'dm' LIMIT 1`, a, b).
+		Scan(&g.ID, &g.Name, &g.OwnerID, &g.Kind, &g.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return g, err
+}
+
+// CreateDM создаёт (или возвращает существующий) диалог между двумя пользователями.
+func (st *Store) CreateDM(a, b int64) (*Guild, bool, error) {
+	if g, err := st.FindDM(a, b); err == nil {
+		return g, false, nil
+	}
+	tx, err := st.db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO guilds(name, owner_id, kind, created_at) VALUES(?,?,?,?)`, "", a, "dm", nowMs())
+	if err != nil {
+		return nil, false, err
+	}
+	gid, _ := res.LastInsertId()
+	if _, err := tx.Exec(`INSERT INTO roles(guild_id, name, color, permissions, is_default) VALUES(?,?,?,?,1)`,
+		gid, "Участник", "", PermDefault); err != nil {
+		return nil, false, err
+	}
+	for _, uid := range []int64{a, b} {
+		if _, err := tx.Exec(`INSERT INTO members(guild_id, user_id, joined_at) VALUES(?,?,?)`, gid, uid, nowMs()); err != nil {
+			return nil, false, err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO channels(guild_id, name, kind, created_at) VALUES(?,?,?,?)`, gid, "личные сообщения", "text", nowMs()); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return &Guild{ID: gid, Name: "", OwnerID: a, Kind: "dm", CreatedAt: nowMs()}, true, nil
 }
 
 // GuildByID возвращает гильдию.
 func (st *Store) GuildByID(id int64) (*Guild, error) {
 	g := &Guild{}
-	err := st.db.QueryRow(`SELECT id, name, owner_id, created_at FROM guilds WHERE id = ?`, id).
-		Scan(&g.ID, &g.Name, &g.OwnerID, &g.CreatedAt)
+	err := st.db.QueryRow(`SELECT id, name, owner_id, kind, created_at FROM guilds WHERE id = ?`, id).
+		Scan(&g.ID, &g.Name, &g.OwnerID, &g.Kind, &g.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -399,7 +453,7 @@ func (st *Store) GuildByID(id int64) (*Guild, error) {
 
 // GuildsForUser — список гильдий пользователя.
 func (st *Store) GuildsForUser(userID int64) ([]Guild, error) {
-	rows, err := st.db.Query(`SELECT g.id, g.name, g.owner_id, g.created_at FROM guilds g
+	rows, err := st.db.Query(`SELECT g.id, g.name, g.owner_id, g.kind, g.created_at FROM guilds g
 		JOIN members m ON m.guild_id = g.id WHERE m.user_id = ? ORDER BY g.id`, userID)
 	if err != nil {
 		return nil, err
@@ -408,7 +462,7 @@ func (st *Store) GuildsForUser(userID int64) ([]Guild, error) {
 	out := []Guild{}
 	for rows.Next() {
 		var g Guild
-		if err := rows.Scan(&g.ID, &g.Name, &g.OwnerID, &g.CreatedAt); err != nil {
+		if err := rows.Scan(&g.ID, &g.Name, &g.OwnerID, &g.Kind, &g.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, g)
