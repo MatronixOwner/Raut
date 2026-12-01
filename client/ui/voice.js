@@ -16,6 +16,7 @@ function voiceSupported() {
 }
 
 function vrSend(data) { wsSend({ type: 'voice', data }); }
+function vsnd(n) { if (window.RautSound) window.RautSound.play(n); }
 
 function voiceSecureHint() {
   const info = S.serverInfo || {};
@@ -61,6 +62,7 @@ function leaveVoice() {
 
 function teardownVoice() {
   if (!VR) return;
+  vsnd('disconnect');
   VR.peers.forEach((p) => closePeer(p));
   if (VR.local) VR.local.getTracks().forEach((t) => t.stop());
   if (VR.screen) VR.screen.getTracks().forEach((t) => t.stop());
@@ -159,6 +161,7 @@ function toggleVoiceMute() {
   VR.local.getAudioTracks().forEach((t) => { t.enabled = !VR.muted; });
   const me = VR.people.get(S.me.id); if (me) me.muted = VR.muted;
   vrSend({ action: 'mute', channel_id: VR.channelId, muted: VR.muted });
+  vsnd(VR.muted ? 'mute' : 'unmute');
   renderVoice(); renderVoiceMini();
 }
 
@@ -177,6 +180,7 @@ async function toggleVoiceShare() {
   const track = stream.getVideoTracks()[0];
   if (!track) { stream.getTracks().forEach((t) => t.stop()); return; }
   VR.screen = stream; VR.sharing = true;
+  vsnd('share');
   track.onended = () => stopVoiceShare();
   const me = VR.people.get(S.me.id); if (me) { me.sharing = true; me.videoStream = stream; }
   vrSend({ action: 'share', channel_id: VR.channelId, on: true });
@@ -221,6 +225,7 @@ function handleVoiceEvent(d) {
         if (p.user_id !== S.me.id && !VR.peers.has(p.user_id)) makePeer(p.user_id);
       });
       renderVoice();
+      vsnd('connect'); // мы вошли в комнату
       break;
     }
     case 'peer_joined': {
@@ -229,7 +234,7 @@ function handleVoiceEvent(d) {
         name: u.username, avatar: u.avatar_url, founder: !!u.founder,
         muted: !!u.muted, sharing: !!u.sharing, videoStream: null,
       });
-      if (u.user_id !== S.me.id) { makePeer(u.user_id); offerTo(u.user_id); }
+      if (u.user_id !== S.me.id) { makePeer(u.user_id); offerTo(u.user_id); vsnd('join'); }
       renderVoice();
       break;
     }
@@ -238,6 +243,7 @@ function handleVoiceEvent(d) {
       if (peer) { closePeer(peer); VR.peers.delete(d.user_id); }
       VR.people.delete(d.user_id);
       renderVoice();
+      vsnd('leave');
       break;
     }
     case 'mute': {

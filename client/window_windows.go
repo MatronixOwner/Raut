@@ -63,6 +63,15 @@ func runDesktopWindow(url, dataPath string, logger *log.Logger, stop <-chan os.S
 		logger.Printf("Рядом с raut.exe нет WebView2Loader.dll — открываю в браузере. Скачайте ZIP и держите exe и dll в одной папке.")
 		return false
 	}
+	// Подключение к серверу друга идёт по https с самоподписанным сертификатом
+	// (LAN, без внешнего удостоверяющего центра). Чтобы окно приложения принимало
+	// такой сертификат без страницы-предупреждения, передаём Chromium флаг
+	// --ignore-certificate-errors через переменную окружения WebView2. Это касается
+	// только встроенного окна Raut; адресной строки нет, надпись «не защищено»
+	// не показывается. Трафик при этом остаётся зашифрованным (TLS).
+	if os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") == "" {
+		_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--ignore-certificate-errors")
+	}
 	// Окно и цикл сообщений должны жить на одном потоке ОС.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

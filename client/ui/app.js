@@ -359,9 +359,13 @@ function renderUserPanel() {
       <div class="u-name">${esc(S.me.username)} ${founderBadge(S.me)}</div>
       <div class="u-status">${S.me.status ? esc(S.me.status) : 'в сети'}</div>
     </div>
+    <button class="icon-btn" data-action="toggle-sound" title="${soundOn() ? 'Звуки включены — нажмите, чтобы выключить' : 'Звуки выключены — нажмите, чтобы включить'}">${icon(soundOn() ? 'volume-2' : 'volume-x', 16)}</button>
     <button class="icon-btn" data-action="profile" title="Профиль и настройки">${icon('settings', 16)}</button>
     <button class="icon-btn" data-action="logout" title="Выйти">${icon('log-out', 16)}</button>`;
 }
+
+function soundOn() { return !!(window.RautSound && window.RautSound.enabled); }
+function snd(name) { if (window.RautSound) window.RautSound.play(name); }
 
 /* ---------- Рендер: чат ---------- */
 
@@ -697,6 +701,15 @@ function newGuildModal() {
   });
 }
 
+// Подключение этого окна к серверу друга: переходим на его защищённый адрес.
+// В окне приложения (WebView2) самоподписанный сертификат принимается автоматически,
+// адресной строки нет — поэтому нет и надписи «не защищено». В браузере откроется
+// страница сервера (может потребоваться подтвердить сертификат один раз).
+function connectToRemote(url) {
+  toast('Подключаюсь к серверу друга…');
+  setTimeout(() => { location.href = url; }, 300);
+}
+
 function joinModal(prefill) {
   openModal('Присоединиться к серверу', `
     <p class="modal-text">Вставьте код приглашения или ссылку целиком.</p>
@@ -728,15 +741,31 @@ function joinModal(prefill) {
         const m = v.trim().match(/^(https?):\/\/([^/#]+)/i);
         if (!m) return null;
         const hostport = m[2];
-        const host = hostport.replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+        const pm = hostport.match(/^(.*?):(\d+)$/);
+        const host = (pm ? pm[1] : hostport).replace(/^\[|\]$/g, '');
+        const port = pm ? pm[2] : '';
         if (localAliases.includes(host) || ownHosts.includes(host)) return null;
-        return { scheme: m[1], hostport };
+        return { scheme: m[1].toLowerCase(), host, port, hostport };
       };
-      const foreignHint = (t) => {
-        preview.innerHTML = `<div class="hint-warn"><b>Приглашение не найдено, а ссылка ведёт на компьютер ${esc(t.hostport)}.</b><br>
-          Это окно подключено к серверу ${esc(location.host)} — чужого приглашения здесь нет.
-          Откройте ссылку прямо в браузере — или запустите на своём ПК
-          <code>raut.exe --connect ${esc(t.scheme)}://${esc(t.hostport)}</code>: откроется окно приложения, подключённое к тому серверу.</div>`;
+      // Тот же сервер, но по защищённому адресу (https): порт http+1 — как у Raut.
+      // Защищённый контекст нужен, чтобы работали микрофон, звонки и голосовые комнаты.
+      const remoteURL = (t, code) => {
+        let scheme = t.scheme, port = t.port;
+        if (scheme === 'http') { scheme = 'https'; port = port ? String(Number(port) + 1) : ''; }
+        const hp = t.host.includes(':') ? '[' + t.host + ']' : t.host;
+        return scheme + '://' + hp + (port ? ':' + port : '') + '/#invite=' + encodeURIComponent(code || '');
+      };
+      const foreignPanel = (t) => {
+        const url = remoteURL(t, parseCode(input.value));
+        preview.innerHTML = `<div class="hint-connect"><b>Это приглашение на сервер друга (${esc(t.host)}).</b><br>
+          Это окно подключится к его серверу напрямую — сообщения, голос и звонки будут работать,
+          а соединение будет защищённым.
+          <div class="mod-actions" style="margin-top:10px">
+            <button class="btn small" data-x="connect-remote">${icon('arrow-right', 14)} Подключиться к серверу друга</button>
+          </div>
+          <div class="hint-sub">Не открывается? Попросите друга разрешить Raut доступ в сети (брандмауэр Windows) и попробуйте снова.</div>
+        </div>`;
+        preview.querySelector('[data-x=connect-remote]').onclick = () => connectToRemote(url);
       };
       const notFoundHint = () => {
         preview.innerHTML = `<div class="hint-warn"><b>Приглашение не найдено на этом сервере.</b><br>
@@ -753,7 +782,7 @@ function joinModal(prefill) {
         try {
           const info = await api('GET', '/api/invites/' + encodeURIComponent(code));
           preview.innerHTML = `<p class="modal-text">Сервер: <b style="color:var(--text)">${esc(info.guild_name)}</b> · участников: ${info.member_count}</p>`;
-        } catch (e) { if (t) foreignHint(t); else preview.innerHTML = ''; }
+        } catch (e) { if (t) foreignPanel(t); else preview.innerHTML = ''; }
       };
       input.addEventListener('input', () => { clearTimeout(infoTimer); infoTimer = setTimeout(showPreview, 350); });
       if (prefill) showPreview();
@@ -769,7 +798,10 @@ function joinModal(prefill) {
           toast('Вы на сервере «' + g.name + '»', 'ok');
         } catch (e) {
           if (/не найдено|устарело/i.test(e.message)) {
-            if (t) foreignHint(t); else notFoundHint();
+            // Кода нет на этом сервере, а ссылка ведёт на другой компьютер —
+            // подключаемся к серверу друга напрямую.
+            if (t) { connectToRemote(remoteURL(t, code)); return; }
+            notFoundHint();
             toast('Приглашение не найдено', 'error');
           } else toast(e.message, 'error');
         }
@@ -1250,6 +1282,15 @@ function profileModal() {
       <input type="password" id="p-new" placeholder="Новый пароль (мин. 8 символов)">
       <button class="btn" data-x="save-pass">Сменить</button>
     </div>
+    <div class="section-title">Звуки</div>
+    <div class="field">
+      <label class="sound-toggle"><input type="checkbox" id="p-sound" ${soundOn() ? 'checked' : ''}> Звуки сообщений, звонков и голосовых комнат</label>
+      <div class="sound-vol">
+        <span>${icon('volume-2', 14)} Громкость</span>
+        <input type="range" id="p-sound-vol" min="0" max="100" value="${Math.round((window.RautSound ? window.RautSound.volume : 0.6) * 100)}">
+        <button class="btn small secondary" data-x="sound-test">Проверить</button>
+      </div>
+    </div>
     <div class="section-title">Мои данные (152-ФЗ)</div>
     <p class="modal-text" style="font-size:13px">Согласие на обработку ПДн дано ${fmtDateTime(u.consent_at)} (версия политики ${esc(u.consent_version || '1.0')}).
     Вы можете выгрузить свои данные или удалить аккаунт — сообщения будут обезличены.</p>
@@ -1308,6 +1349,11 @@ function profileModal() {
       };
       ov.querySelectorAll('.swatch').forEach((s) => { s.onclick = () => setAccent(s.dataset.accent); });
       ov.querySelector('#p-accent-custom').addEventListener('input', (e) => setAccent(e.target.value));
+      const sndChk = ov.querySelector('#p-sound');
+      const sndVol = ov.querySelector('#p-sound-vol');
+      sndChk.onchange = () => { if (window.RautSound) { window.RautSound.setEnabled(sndChk.checked); renderUserPanel(); } };
+      sndVol.oninput = () => { if (window.RautSound) window.RautSound.setVolume(Number(sndVol.value) / 100); };
+      ov.querySelector('[data-x=sound-test]').onclick = () => { if (window.RautSound) window.RautSound.test(); };
       ov.querySelector('[data-x=save-profile]').onclick = async () => {
         try {
           const nu = await api('PATCH', '/api/me', {
@@ -1465,7 +1511,8 @@ function handleEvent(ev) {
     }
     case 'message.new': {
       cacheUser(d.author);
-      if (d.channel_id === S.channelId && d.guild_id === S.guildId) {
+      const inActive = d.channel_id === S.channelId && d.guild_id === S.guildId;
+      if (inActive) {
         appendMessage(d);
       } else {
         S.unreadChannels.add(d.channel_id);
@@ -1473,6 +1520,9 @@ function handleEvent(ev) {
         renderSidebar();
         renderRail();
       }
+      // Звук — только чужие сообщения и только если канал не открыт прямо сейчас
+      // (или окно свёрнуто): чтобы не шуметь, пока вы читаете этот канал.
+      if (d.author && S.me && d.author.id !== S.me.id && (!inActive || document.hidden)) snd('message');
       break;
     }
     case 'message.delete': {
@@ -1598,6 +1648,9 @@ document.addEventListener('click', async (e) => {
       }, { yesLabel: 'Удалить' });
     }
     else if (a === 'profile') profileModal();
+    else if (a === 'toggle-sound') {
+      if (window.RautSound) { window.RautSound.setEnabled(!window.RautSound.enabled); renderUserPanel(); }
+    }
     else if (a === 'logout') doLogout();
     else if (a === 'load-more') loadOlder();
     else if (a === 'toggle-members') {

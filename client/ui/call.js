@@ -6,6 +6,9 @@
 let call = null; // {peerId, peerName, state, pc, local, muted, connected, start, timer, timeout, iceBuf,
                  //  screen, sharing, screenSender, remoteSharing, remoteScreen, screenBig}
 
+function csnd(n) { if (window.RautSound) window.RautSound.play(n); }
+function cring(on) { if (window.RautSound) { on ? window.RautSound.startRing() : window.RautSound.stopRing(); } }
+
 function callSupported() {
   return typeof RTCPeerConnection !== 'undefined' &&
     !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
@@ -71,6 +74,7 @@ function setupPC() {
         call.start = Date.now();
         if (call.timer) clearInterval(call.timer);
         call.timer = setInterval(renderCall, 1000);
+        cring(false); csnd('connect');
         renderCall();
       }
     } else if (st === 'failed') {
@@ -111,6 +115,7 @@ async function startCall(userId) {
   setupPC();
   call.local.getTracks().forEach((t) => call.pc.addTrack(t, call.local));
   wsSend({ type: 'call', data: { action: 'invite', to: userId } });
+  cring(true); // гудок ожидания ответа
   call.timeout = setTimeout(() => {
     if (call && call.state === 'outgoing') { toast('Нет ответа'); endCall(true); }
   }, 45000);
@@ -150,6 +155,7 @@ function declineCall() {
 
 function endCall(notify) {
   if (!call) return;
+  cring(false); csnd('disconnect');
   if (notify && call.peerId) wsSend({ type: 'call', data: { action: 'hangup', to: call.peerId } });
   if (call.timeout) clearTimeout(call.timeout);
   if (call.timer) clearInterval(call.timer);
@@ -167,6 +173,7 @@ function toggleMute() {
   if (!call || !call.local) return;
   call.muted = !call.muted;
   call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
+  csnd(call.muted ? 'mute' : 'unmute');
   renderCall();
 }
 
@@ -199,6 +206,7 @@ async function startShare() {
   if (!track) { stream.getTracks().forEach((t) => t.stop()); return; }
   call.screen = stream;
   call.sharing = true;
+  csnd('share');
   track.onended = () => stopShare(); // пользователь нажал «Остановить» в браузере
   try {
     call.screenSender = call.pc.addTrack(track, stream);
@@ -242,11 +250,13 @@ async function handleCallEvent(d) {
       if (call) { wsSend({ type: 'call', data: { action: 'busy', to: from } }); return; }
       call = { peerId: from, peerName: d.from_name || userById(from).username, state: 'incoming', iceBuf: [], muted: false, connected: false };
       renderCall();
+      cring(true); // входящий звонок — гудок
       break;
     }
     case 'accept': {
       if (!call || call.peerId !== from || call.state !== 'outgoing') return;
       clearTimeout(call.timeout);
+      cring(false);
       call.state = 'active';
       renderCall();
       try {
