@@ -3,6 +3,8 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +59,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request, u *User)
 		ptrs[i] = &msgs[i]
 	}
 	s.attachAuthors(ptrs)
+	s.attachFiles(ptrs)
 	writeJSON(w, 200, msgs)
 }
 
@@ -145,6 +148,13 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request, u *
 	if err := s.db.DeleteMessage(m.ID); err != nil {
 		failErr(w, err)
 		return
+	}
+	// Удаляем прикреплённый файл с диска и из базы.
+	if m.FileID > 0 {
+		if f, err := s.db.FileByID(m.FileID); err == nil {
+			_ = os.Remove(filepath.Join(s.files, filepath.Base(f.Stored)))
+			_ = s.db.DeleteFile(f.ID)
+		}
 	}
 	s.broadcastGuild(g.ID, Event{Type: "message.delete", Data: map[string]int64{
 		"guild_id": g.ID, "channel_id": m.ChannelID, "message_id": m.ID,

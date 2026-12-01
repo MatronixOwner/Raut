@@ -43,29 +43,40 @@ function setupPC() {
     }
   };
   call.pc.ontrack = (e) => {
+    if (!call) return;
+    const stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
     if (e.track.kind === 'video') {
-      // Демонстрация экрана собеседника.
-      if (!call) return;
-      call.remoteScreen = (e.streams && e.streams[0]) || new MediaStream([e.track]);
+      // Демонстрация экрана собеседника (видео + возможный звук экрана).
+      call.remoteScreen = stream;
+      call.screenStreamId = stream.id;
       call.remoteSharing = true;
+      call.remoteScreenAudio = stream.getAudioTracks().length > 0;
       renderScreen();
       renderCall();
       e.track.onended = () => {
         if (!call) return;
         call.remoteSharing = false;
         call.remoteScreen = null;
+        call.remoteScreenAudio = false;
         renderScreen();
         renderCall();
       };
       return;
     }
+    // Аудиодорожка: звук экрана (тот же поток, что и видео) или микрофон.
+    if (call.screenStreamId && stream.id === call.screenStreamId) {
+      call.remoteScreen = stream;
+      call.remoteScreenAudio = true;
+      renderCall();
+      return;
+    }
     const audio = document.getElementById('call-audio');
-    if (audio && e.streams && e.streams[0]) {
-      audio.srcObject = e.streams[0];
+    if (audio) {
+      audio.srcObject = stream;
       const p = audio.play();
       if (p && p.catch) p.catch(() => {});
       if (call.remoteMeter) call.remoteMeter();
-      call.remoteMeter = meterStream(e.streams[0], call.peerId);
+      call.remoteMeter = meterStream(stream, call.peerId);
     }
   };
   call.pc.onconnectionstatechange = () => {
@@ -207,7 +218,11 @@ async function startShare() {
   if (!shareSupported()) { toast('Этот браузер не поддерживает демонстрацию экрана', 'error'); return; }
   let stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: false });
+    // audio: true — захватываем и звук экрана/вкладки, если система его даёт.
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: 30 },
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
   } catch (e) {
     if (e && e.name === 'NotAllowedError') return; // пользователь закрыл выбор окна
     toast('Не удалось начать показ: ' + e.message, 'error');
@@ -218,17 +233,21 @@ async function startShare() {
   if (!track) { stream.getTracks().forEach((t) => t.stop()); return; }
   call.screen = stream;
   call.sharing = true;
+  call.shareAudioMuted = false;
+  call.shareHasAudio = stream.getAudioTracks().length > 0;
   csnd('share');
   track.onended = () => stopShare(); // пользователь нажал «Остановить» в браузере
   try {
-    call.screenSender = call.pc.addTrack(track, stream);
+    // Отправляем все дорожки потока: видео и (если есть) звук экрана.
+    call.screenSenders = stream.getTracks().map((t) => call.pc.addTrack(t, stream));
     await renegotiate();
   } catch (e) {
     toast('Ошибка демонстрации: ' + e.message, 'error');
     stopShare();
     return;
   }
-  wsSend({ type: 'call', data: { action: 'share', to: call.peerId, on: true } });
+  wsSend({ type: 'call', data: { action: 'share', to: call.peerId, on: true, audio: call.shareHasAudio } });
+  if (call.shareHasAudio) toast('Звук экрана передаётся. Выключить его можно кнопкой динамика на панели звонка.');
   renderCall();
   renderScreen();
 }
@@ -236,15 +255,40 @@ async function startShare() {
 async function stopShare() {
   if (!call || !call.sharing) return;
   call.sharing = false;
+  call.shareHasAudio = false;
   if (call.screen) { call.screen.getTracks().forEach((t) => t.stop()); call.screen = null; }
-  const sender = call.screenSender;
+  const senders = call.screenSenders || (call.screenSender ? [call.screenSender] : []);
+  call.screenSenders = null;
   call.screenSender = null;
   wsSend({ type: 'call', data: { action: 'share', to: call.peerId, on: false } });
-  if (sender && call.pc) {
-    try { call.pc.removeTrack(sender); await renegotiate(); } catch (e) {}
+  if (senders.length && call.pc) {
+    try { senders.forEach((s) => call.pc.removeTrack(s)); await renegotiate(); } catch (e) {}
   }
   renderCall();
   renderScreen();
+}
+
+// Выключить/включить звук своей демонстрации (для показывающего).
+// Отключает аудиодорожки захвата — собеседник перестаёт слышать звук экрана.
+function toggleShareAudio() {
+  if (!call || !call.sharing || !call.screen) return;
+  const tracks = call.screen.getAudioTracks();
+  if (!tracks.length) { toast('В этой демонстрации нет звука'); return; }
+  call.shareAudioMuted = !call.shareAudioMuted;
+  tracks.forEach((t) => { t.enabled = !call.shareAudioMuted; });
+  csnd(call.shareAudioMuted ? 'mute' : 'unmute');
+  renderCall();
+}
+
+// Выключить/включить звук чужой демонстрации локально (для смотрящего).
+// Не влияет на показывающего — просто mute элемента видео у нас.
+function toggleScreenLocalAudio() {
+  if (!call) return;
+  call.screenLocalMuted = !call.screenLocalMuted;
+  const v = document.querySelector('#call-root .vr-tile[data-uid="' + call.peerId + '"] video.vr-video');
+  if (v) v.muted = call.screenLocalMuted;
+  csnd(call.screenLocalMuted ? 'mute' : 'unmute');
+  renderCall();
 }
 
 function flushIce() {
@@ -306,7 +350,8 @@ async function handleCallEvent(d) {
     case 'share':
       if (call && call.peerId === from) {
         call.remoteSharing = !!d.on;
-        if (!d.on) call.remoteScreen = null;
+        call.remoteScreenAudio = !!d.on && !!d.audio;
+        if (!d.on) { call.remoteScreen = null; call.screenStreamId = null; }
         renderCall();
         renderScreen();
       }
@@ -333,7 +378,7 @@ function callTileHTML(uid, name, avatar, o) {
   const ava = o.videoStream ? ''
     : (avatar ? `<img class="vr-ava" src="${esc(avatar)}" alt="">`
        : `<div class="vr-ava vr-ava-letter" style="background:${colorFor(uid)}">${esc(initials(name))}</div>`);
-  const video = o.videoStream ? `<video class="vr-video" data-uid="${uid}" autoplay playsinline ${isMe ? 'muted' : ''}></video>` : '';
+  const video = o.videoStream ? `<video class="vr-video" data-uid="${uid}" autoplay playsinline ${isMe || o.videoMuted ? 'muted' : ''}></video>` : '';
   return `<div class="vr-tile ${o.big ? 'big' : ''} ${o.sharing ? 'sharing' : ''}" data-uid="${uid}" data-muted="${o.muted ? 1 : 0}">
     ${video}${ava}
     <div class="vr-name">${o.muted ? icon('mic-off', 13) : icon('mic', 13)} ${esc(name)}${isMe ? ' (вы)' : ''}</div>
@@ -344,7 +389,7 @@ function callPeople() {
   const peer = userById(call.peerId);
   return [
     [S.me.id, { name: S.me.username, avatar: S.me.avatar_url, muted: call.muted, sharing: call.sharing, videoStream: call.sharing ? call.screen : null }],
-    [call.peerId, { name: call.peerName, avatar: peer.avatar_url, muted: false, sharing: call.remoteSharing, videoStream: call.remoteSharing ? call.remoteScreen : null }],
+    [call.peerId, { name: call.peerName, avatar: peer.avatar_url, muted: false, sharing: call.remoteSharing, videoStream: call.remoteSharing ? call.remoteScreen : null, videoMuted: !!call.screenLocalMuted }],
   ];
 }
 
@@ -392,6 +437,16 @@ function renderCall() {
     stage = `<div class="vr-grid">${people.map(([uid, p]) => callTileHTML(uid, p.name, p.avatar, p)).join('')}</div>`;
   }
   const shareDisabled = !call.sharing && (call.remoteSharing || !shareSupported());
+  // Кнопка звука демонстрации: у показывающего — отключить передачу звука,
+  // у смотрящего — выключить звук локально (не влияя на показывающего).
+  let audioBtn = '';
+  if (call.sharing && call.shareHasAudio) {
+    audioBtn = `<button class="vr-btn ${call.shareAudioMuted ? 'danger' : 'on'}" id="call-share-audio"
+      title="${call.shareAudioMuted ? 'Включить звук демонстрации' : 'Выключить звук демонстрации (собеседник перестанет его слышать)'}">${icon(call.shareAudioMuted ? 'volume-x' : 'volume-2', 20)}</button>`;
+  } else if (call.remoteSharing && call.remoteScreenAudio) {
+    audioBtn = `<button class="vr-btn ${call.screenLocalMuted ? 'danger' : 'on'}" id="call-screen-audio"
+      title="${call.screenLocalMuted ? 'Включить звук демонстрации' : 'Выключить звук демонстрации (только у вас)'}">${icon(call.screenLocalMuted ? 'volume-x' : 'volume-2', 20)}</button>`;
+  }
   root.innerHTML = `<div class="vr-window">
     <div class="vr-top">
       <span class="vr-title">${icon('phone', 16)} ${name}</span>
@@ -402,6 +457,7 @@ function renderCall() {
     <div class="vr-bar">
       <button class="vr-btn ${call.muted ? 'danger' : ''}" id="call-mute" title="${call.muted ? 'Включить микрофон' : 'Выключить микрофон'}">${icon(call.muted ? 'mic-off' : 'mic', 20)}</button>
       <button class="vr-btn ${call.sharing ? 'on' : ''}" id="call-share" ${shareDisabled ? 'disabled' : ''} title="Демонстрация экрана">${icon('monitor', 20)}</button>
+      ${audioBtn}
       <button class="vr-btn leave" id="call-hangup" title="${call.state === 'outgoing' ? 'Отменить звонок' : 'Завершить звонок'}">${icon('phone-off', 20)}</button>
     </div></div>`;
   root.querySelectorAll('video.vr-video').forEach((v) => {
@@ -411,6 +467,8 @@ function renderCall() {
   });
   document.getElementById('call-mute').onclick = toggleMute;
   document.getElementById('call-share').onclick = () => { call && call.sharing ? stopShare() : startShare(); };
+  const sa = document.getElementById('call-share-audio'); if (sa) sa.onclick = toggleShareAudio;
+  const sca = document.getElementById('call-screen-audio'); if (sca) sca.onclick = toggleScreenLocalAudio;
   document.getElementById('call-hangup').onclick = () => endCall(true);
   document.getElementById('call-min').onclick = () => { if (call) { call.minimized = true; renderCall(); } };
 }

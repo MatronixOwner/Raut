@@ -212,6 +212,7 @@ func (s *Server) handleDeleteMe(w http.ResponseWriter, r *http.Request, u *User)
 		return
 	}
 	s.removeAvatarFiles(u.ID)
+	s.removeUserFiles(u.ID)
 	nu, _ := s.db.UserByID(u.ID)
 	if nu != nil {
 		s.hub.sendToAll(Event{Type: "user.updated", Data: nu})

@@ -912,3 +912,141 @@ func TestDM(t *testing.T) {
 	e.doJSON("POST", "/api/dm", map[string]any{"username": "НетТакого"}, aTok, 404)
 	_ = aID
 }
+
+// uploadFile отправляет multipart-файл в канал и проверяет статус.
+func (e *testEnv) uploadFile(token string, channelID int64, filename string, data []byte, caption string, wantStatus int) map[string]any {
+	e.t.Helper()
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	fw, _ := mw.CreateFormFile("file", filename)
+	fw.Write(data)
+	if caption != "" {
+		mw.WriteField("content", caption)
+	}
+	mw.Close()
+	req, _ := http.NewRequest("POST", fmt.Sprintf("%s/api/channels/%d/files", e.http.URL, channelID), &mp)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != wantStatus {
+		e.t.Fatalf("upload %s: статус %d (ожидался %d), тело: %s", filename, resp.StatusCode, wantStatus, raw)
+	}
+	var out map[string]any
+	if len(raw) > 0 && raw[0] == '{' {
+		json.Unmarshal(raw, &out)
+	}
+	return out
+}
+
+func TestFiles(t *testing.T) {
+	e := newTestEnv(t)
+	aTok, _ := e.register("ФайлАня")
+	bTok, _ := e.register("ФайлБоря")
+	cTok, _ := e.register("ФайлВера")
+
+	g := e.doJSON("POST", "/api/guilds", map[string]any{"name": "Файлы"}, aTok, 201)
+	gid := int64(g["id"].(float64))
+	detail := e.doJSON("GET", fmt.Sprintf("/api/guilds/%d", gid), nil, aTok, 200)
+	cid := int64(detail["channels"].([]any)[0].(map[string]any)["id"].(float64))
+	inv := e.doJSON("POST", fmt.Sprintf("/api/guilds/%d/invites", gid), nil, aTok, 201)
+	e.doJSON("POST", "/api/invites/"+inv["code"].(string)+"/join", nil, bTok, 200)
+
+	aWS := e.wsConnect(aTok)
+	bWS := e.wsConnect(bTok)
+
+	// Аня загружает TXT с подписью.
+	txt := []byte("Привет, это текстовый файл!")
+	out := e.uploadFile(aTok, cid, "заметка.txt", txt, "держи файл", 201)
+	file := out["file"].(map[string]any)
+	if file["name"] != "заметка.txt" {
+		t.Fatalf("имя файла должно сохраниться: %v", file)
+	}
+	if int64(file["size"].(float64)) != int64(len(txt)) {
+		t.Fatalf("размер файла неверный: %v", file)
+	}
+	if out["content"] != "держи файл" {
+		t.Fatalf("подпись должна сохраниться: %v", out)
+	}
+	fid := int64(file["id"].(float64))
+
+	// Боря получает сообщение с файлом в реальном времени.
+	ev := dataOf(expectEvent(t, bWS, "message.new"))
+	if ev["file"] == nil {
+		t.Fatalf("Боря должен получить сообщение с файлом: %v", ev)
+	}
+	expectEvent(t, aWS, "message.new")
+
+	// Боря скачивает файл по ссылке с токеном.
+	resp, err := http.Get(fmt.Sprintf("%s/api/files/%d?token=%s", e.http.URL, fid, bTok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !bytes.Equal(body, txt) {
+		t.Fatalf("скачивание файла: статус %d, тело %q", resp.StatusCode, body)
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "inline") {
+		t.Fatalf("TXT должен отдаваться inline: %q", cd)
+	}
+
+	// Без токена — 401.
+	resp2, _ := http.Get(fmt.Sprintf("%s/api/files/%d", e.http.URL, fid))
+	resp2.Body.Close()
+	if resp2.StatusCode != 401 {
+		t.Fatalf("без токена должен быть 401, получен %d", resp2.StatusCode)
+	}
+	// Посторонний (Вера не на сервере) — 403.
+	resp3, _ := http.Get(fmt.Sprintf("%s/api/files/%d?token=%s", e.http.URL, fid, cTok))
+	resp3.Body.Close()
+	if resp3.StatusCode != 403 {
+		t.Fatalf("посторонний должен получить 403, получен %d", resp3.StatusCode)
+	}
+
+	// Запрещённое расширение — 400.
+	e.uploadFile(aTok, cid, "картинка.png", []byte("png"), "", 400)
+
+	// MP3 отдаётся с правильным MIME.
+	mp3 := e.uploadFile(aTok, cid, "трек.mp3", []byte("ID3fake-audio"), "", 201)
+	mp3fid := int64(mp3["file"].(map[string]any)["id"].(float64))
+	resp4, _ := http.Get(fmt.Sprintf("%s/api/files/%d?token=%s", e.http.URL, mp3fid, aTok))
+	resp4.Body.Close()
+	if ct := resp4.Header.Get("Content-Type"); ct != "audio/mpeg" {
+		t.Fatalf("MP3 должен быть audio/mpeg, получен %q", ct)
+	}
+
+	// EXE отдаётся как attachment (скачивание, не исполнение).
+	exe := e.uploadFile(aTok, cid, "setup.exe", []byte("MZfake"), "", 201)
+	exefid := int64(exe["file"].(map[string]any)["id"].(float64))
+	resp5, _ := http.Get(fmt.Sprintf("%s/api/files/%d?token=%s", e.http.URL, exefid, aTok))
+	resp5.Body.Close()
+	if cd := resp5.Header.Get("Content-Disposition"); !strings.Contains(cd, "attachment") {
+		t.Fatalf("EXE должен отдаваться attachment: %q", cd)
+	}
+
+	// История канала содержит метаданные файла.
+	hist := e.doList("GET", fmt.Sprintf("/api/channels/%d/messages", cid), aTok, 200)
+	found := false
+	for _, m := range hist {
+		if m["file"] != nil && int64(m["file"].(map[string]any)["id"].(float64)) == fid {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("история должна содержать файл: %v", hist)
+	}
+
+	// Удаление сообщения удаляет файл с диска.
+	mid := int64(out["id"].(float64))
+	e.doJSON("DELETE", fmt.Sprintf("/api/messages/%d", mid), nil, aTok, 200)
+	resp6, _ := http.Get(fmt.Sprintf("%s/api/files/%d?token=%s", e.http.URL, fid, aTok))
+	resp6.Body.Close()
+	if resp6.StatusCode != 404 {
+		t.Fatalf("после удаления сообщения файл должен быть 404, получен %d", resp6.StatusCode)
+	}
+}

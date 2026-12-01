@@ -32,6 +32,7 @@ type Server struct {
 	rl      *rateLimiter
 	mux     *http.ServeMux
 	avatars string
+	files   string
 
 	// Обратный прокси к серверу друга (подключение через свой localhost).
 	remoteMu     sync.Mutex
@@ -56,11 +57,15 @@ func New(cfg Config) (*Server, error) {
 	if err := os.MkdirAll(avatars, 0o755); err != nil {
 		return nil, err
 	}
+	filesDir := filepath.Join(cfg.DataDir, "files")
+	if err := os.MkdirAll(filesDir, 0o755); err != nil {
+		return nil, err
+	}
 	db, err := OpenStore(filepath.Join(cfg.DataDir, "raut.db"))
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, db: db, hub: newHub(), rl: newRateLimiter(), avatars: avatars}
+	s := &Server{cfg: cfg, db: db, hub: newHub(), rl: newRateLimiter(), avatars: avatars, files: filesDir}
 	s.routes()
 	return s, nil
 }
@@ -114,7 +119,9 @@ func (s *Server) routes() {
 	// Сообщения.
 	m.HandleFunc("GET /api/channels/{id}/messages", s.authed(s.handleMessages))
 	m.HandleFunc("POST /api/channels/{id}/messages", s.authed(s.handlePostMessage))
+	m.HandleFunc("POST /api/channels/{id}/files", s.authed(s.handleUploadFile))
 	m.HandleFunc("DELETE /api/messages/{id}", s.authed(s.handleDeleteMessage))
+	m.HandleFunc("GET /api/files/{id}", s.handleDownloadFile)
 
 	// Личные сообщения (DM).
 	m.HandleFunc("GET /api/dm", s.authed(s.handleDMList))

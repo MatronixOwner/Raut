@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,6 +93,18 @@ CREATE TABLE IF NOT EXISTS messages (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, id);
+CREATE TABLE IF NOT EXISTS files (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	guild_id INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
+	channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+	uploader_id INTEGER NOT NULL REFERENCES users(id),
+	name TEXT NOT NULL,
+	stored TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	mime TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_files_channel ON files(channel_id);
 CREATE TABLE IF NOT EXISTS invites (
 	code TEXT PRIMARY KEY,
 	guild_id INTEGER NOT NULL REFERENCES guilds(id) ON DELETE CASCADE,
@@ -162,6 +175,12 @@ func OpenStore(path string) (*Store, error) {
 		!strings.Contains(err.Error(), "duplicate column") {
 		db.Close()
 		return nil, fmt.Errorf("миграция серверов: %w", err)
+	}
+	// Миграция сообщений: прикреплённый файл.
+	if _, err := db.Exec(`ALTER TABLE messages ADD COLUMN file_id INTEGER NOT NULL DEFAULT 0`); err != nil &&
+		!strings.Contains(err.Error(), "duplicate column") {
+		db.Close()
+		return nil, fmt.Errorf("миграция файлов: %w", err)
 	}
 	st := &Store{db: db}
 	if _, err := db.Exec(`DELETE FROM sessions WHERE expires_at < ?`, nowMs()); err != nil {
@@ -754,10 +773,15 @@ func (st *Store) DeleteChannel(id int64) error {
 	return err
 }
 
-// CreateMessage сохраняет сообщение.
+// CreateMessage сохраняет сообщение (без файла).
 func (st *Store) CreateMessage(channelID, authorID int64, kind, content string) (*Message, error) {
-	res, err := st.db.Exec(`INSERT INTO messages(channel_id, author_id, kind, content, created_at) VALUES(?,?,?,?,?)`,
-		channelID, authorID, kind, content, nowMs())
+	return st.CreateMessageFile(channelID, authorID, kind, content, 0)
+}
+
+// CreateMessageFile сохраняет сообщение с прикреплённым файлом (fileID, 0 — без файла).
+func (st *Store) CreateMessageFile(channelID, authorID int64, kind, content string, fileID int64) (*Message, error) {
+	res, err := st.db.Exec(`INSERT INTO messages(channel_id, author_id, kind, content, file_id, created_at) VALUES(?,?,?,?,?,?)`,
+		channelID, authorID, kind, content, fileID, nowMs())
 	if err != nil {
 		return nil, err
 	}
@@ -768,9 +792,9 @@ func (st *Store) CreateMessage(channelID, authorID int64, kind, content string) 
 // MessageByID возвращает сообщение.
 func (st *Store) MessageByID(id int64) (*Message, error) {
 	var m Message
-	err := st.db.QueryRow(`SELECT m.id, m.channel_id, c.guild_id, m.author_id, m.kind, m.content, m.created_at
+	err := st.db.QueryRow(`SELECT m.id, m.channel_id, c.guild_id, m.author_id, m.kind, m.content, m.file_id, m.created_at
 		FROM messages m JOIN channels c ON c.id = m.channel_id WHERE m.id = ?`, id).
-		Scan(&m.ID, &m.ChannelID, &m.GuildID, &m.AuthorID, &m.Kind, &m.Content, &m.CreatedAt)
+		Scan(&m.ID, &m.ChannelID, &m.GuildID, &m.AuthorID, &m.Kind, &m.Content, &m.FileID, &m.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -786,11 +810,11 @@ func (st *Store) Messages(channelID, before int64, limit int) ([]Message, error)
 	var rows *sql.Rows
 	var err error
 	if before > 0 {
-		rows, err = st.db.Query(`SELECT m.id, m.channel_id, c.guild_id, m.author_id, m.kind, m.content, m.created_at
+		rows, err = st.db.Query(`SELECT m.id, m.channel_id, c.guild_id, m.author_id, m.kind, m.content, m.file_id, m.created_at
 			FROM messages m JOIN channels c ON c.id = m.channel_id
 			WHERE m.channel_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?`, channelID, before, limit)
 	} else {
-		rows, err = st.db.Query(`SELECT m.id, m.channel_id, c.guild_id, m.author_id, m.kind, m.content, m.created_at
+		rows, err = st.db.Query(`SELECT m.id, m.channel_id, c.guild_id, m.author_id, m.kind, m.content, m.file_id, m.created_at
 			FROM messages m JOIN channels c ON c.id = m.channel_id
 			WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT ?`, channelID, limit)
 	}
@@ -801,7 +825,7 @@ func (st *Store) Messages(channelID, before int64, limit int) ([]Message, error)
 	out := []Message{}
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.ChannelID, &m.GuildID, &m.AuthorID, &m.Kind, &m.Content, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.GuildID, &m.AuthorID, &m.Kind, &m.Content, &m.FileID, &m.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -820,6 +844,85 @@ func (st *Store) Messages(channelID, before int64, limit int) ([]Message, error)
 func (st *Store) DeleteMessage(id int64) error {
 	_, err := st.db.Exec(`DELETE FROM messages WHERE id = ?`, id)
 	return err
+}
+
+// CreateFile сохраняет метаданные загруженного файла.
+func (st *Store) CreateFile(guildID, channelID, uploaderID int64, name, stored string, size int64, mime string) (*File, error) {
+	res, err := st.db.Exec(`INSERT INTO files(guild_id, channel_id, uploader_id, name, stored, size, mime, created_at)
+		VALUES(?,?,?,?,?,?,?,?)`, guildID, channelID, uploaderID, name, stored, size, mime, nowMs())
+	if err != nil {
+		return nil, err
+	}
+	id, _ := res.LastInsertId()
+	return st.FileByID(id)
+}
+
+// FileByID возвращает метаданные файла.
+func (st *Store) FileByID(id int64) (*File, error) {
+	var f File
+	err := st.db.QueryRow(`SELECT id, guild_id, channel_id, uploader_id, name, stored, size, mime, created_at
+		FROM files WHERE id = ?`, id).
+		Scan(&f.ID, &f.GuildID, &f.ChannelID, &f.UploaderID, &f.Name, &f.Stored, &f.Size, &f.Mime, &f.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err == nil {
+		f.URL = "/api/files/" + strconv.FormatInt(f.ID, 10)
+	}
+	return &f, err
+}
+
+// FilesByIDs возвращает файлы по списку идентификаторов (для подстановки в сообщения).
+func (st *Store) FilesByIDs(ids []int64) (map[int64]*File, error) {
+	out := map[int64]*File{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := st.db.Query(`SELECT id, guild_id, channel_id, uploader_id, name, stored, size, mime, created_at
+		FROM files WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f File
+		if err := rows.Scan(&f.ID, &f.GuildID, &f.ChannelID, &f.UploaderID, &f.Name, &f.Stored, &f.Size, &f.Mime, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		f.URL = "/api/files/" + strconv.FormatInt(f.ID, 10)
+		out[f.ID] = &f
+	}
+	return out, rows.Err()
+}
+
+// DeleteFile удаляет запись о файле.
+func (st *Store) DeleteFile(id int64) error {
+	_, err := st.db.Exec(`DELETE FROM files WHERE id = ?`, id)
+	return err
+}
+
+// UserFiles возвращает файлы, загруженные пользователем (для очистки при удалении аккаунта).
+func (st *Store) UserFiles(userID int64) ([]File, error) {
+	rows, err := st.db.Query(`SELECT id, guild_id, channel_id, uploader_id, name, stored, size, mime, created_at
+		FROM files WHERE uploader_id = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []File{}
+	for rows.Next() {
+		var f File
+		if err := rows.Scan(&f.ID, &f.GuildID, &f.ChannelID, &f.UploaderID, &f.Name, &f.Stored, &f.Size, &f.Mime, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 // CreateInvite создаёт приглашение с случайным кодом.

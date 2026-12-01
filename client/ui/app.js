@@ -522,7 +522,8 @@ function messageHTML(m) {
           ${founderBadge(m.author)}
           <span class="msg-time">${fmtTime(m.created_at)}</span>
         </div>
-        <div class="msg-text">${esc(m.content)}</div>
+        ${m.content ? '<div class="msg-text">' + esc(m.content) + '</div>' : ''}
+        ${fileHTML(m.file)}
       </div>
       ${canDel ? '<button class="msg-del" title="Удалить сообщение">' + icon('trash', 14) + '</button>' : ''}
     </div>`;
@@ -590,12 +591,21 @@ function renderComposer() {
   const existing = wrap.querySelector('#composer');
   if (existing) { existing.placeholder = ph; return; }
   wrap.innerHTML = `
+    <div id="upload-bar" class="hidden"></div>
     <div class="composer-card">
+      <button class="composer-attach" id="attach-btn" title="Прикрепить файл (TXT, PDF, EXE, ZIP, APK, MP3, MP4)">${icon('paperclip', 18)}</button>
       <textarea id="composer" rows="1" maxlength="2000" placeholder="${esc(ph)}"></textarea>
       <button class="composer-send" id="send-btn" title="Отправить (Enter)">${icon('send', 18)}</button>
     </div>
-    <div class="composer-hint"><b>Enter</b> — отправить · <b>Shift+Enter</b> — новая строка</div>`;
+    <div class="composer-hint"><b>Enter</b> — отправить · <b>Shift+Enter</b> — новая строка · скрепка — файл</div>
+    <input type="file" id="file-input" class="hidden" accept=".txt,.pdf,.exe,.zip,.apk,.mp3,.mp4">`;
   $('#send-btn').onclick = sendMessage;
+  $('#attach-btn').onclick = () => { const fi = $('#file-input'); if (fi) fi.click(); };
+  $('#file-input').onchange = (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) uploadFile(f);
+  };
   const ta = $('#composer');
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -757,6 +767,85 @@ function removeMessageLocal(id) {
     S.messages.splice(i, 1);
     renderMessages();
   }
+}
+
+/* ---------- Файлы ---------- */
+
+const FILE_EXT_ICON = {
+  txt: 'file-text', pdf: 'file-text', exe: 'package', zip: 'archive',
+  apk: 'package', mp3: 'music', mp4: 'video',
+};
+
+function fileExt(name) {
+  const i = String(name).lastIndexOf('.');
+  return i >= 0 ? String(name).slice(i + 1).toLowerCase() : '';
+}
+
+function fmtSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return n + ' Б';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' КБ';
+  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' МБ';
+  return (n / 1024 / 1024 / 1024).toFixed(2) + ' ГБ';
+}
+
+// Ссылка на файл с токеном (для <audio>/<video> и скачивания).
+function fileURL(f, download) {
+  return f.url + '?token=' + encodeURIComponent(S.token) + (download ? '&download=1' : '');
+}
+
+async function uploadFile(file) {
+  if (!S.channelId) { toast('Сначала выберите канал', 'error'); return; }
+  const ext = fileExt(file.name);
+  if (!FILE_EXT_ICON[ext]) { toast('Поддерживаются файлы: TXT, PDF, EXE, ZIP, APK, MP3, MP4', 'error'); return; }
+  if (file.size > 100 * 1024 * 1024) { toast('Файл слишком большой (максимум 100 МБ)', 'error'); return; }
+  const bar = $('#upload-bar');
+  if (bar) {
+    bar.classList.remove('hidden');
+    bar.innerHTML = `${icon('paperclip', 15)} Загрузка «${esc(file.name)}» (${fmtSize(file.size)})…`;
+  }
+  const ta = $('#composer');
+  const caption = ta ? ta.value.trim() : '';
+  const fd = new FormData();
+  fd.append('file', file);
+  if (caption) fd.append('content', caption);
+  try {
+    const m = await apiUpload(`/api/channels/${S.channelId}/files`, fd);
+    if (ta) { ta.value = ''; ta.style.height = 'auto'; }
+    appendMessage(m);
+    scrollToBottom();
+    snd('message');
+  } catch (e) {
+    toast(e.message, 'error');
+  } finally {
+    if (bar) { bar.classList.add('hidden'); bar.innerHTML = ''; }
+  }
+}
+
+// Карточка прикреплённого файла в сообщении.
+function fileHTML(f) {
+  if (!f) return '';
+  const ext = fileExt(f.name);
+  const ic = FILE_EXT_ICON[ext] || 'file';
+  const url = fileURL(f, false);
+  const dl = fileURL(f, true);
+  let preview = '';
+  if (ext === 'mp3') {
+    preview = `<audio class="file-audio" controls preload="metadata" src="${esc(url)}"></audio>`;
+  } else if (ext === 'mp4') {
+    preview = `<video class="file-video" controls preload="metadata" src="${esc(url)}"></video>`;
+  }
+  return `<div class="file-card">
+    <div class="file-head">
+      <span class="file-ico">${icon(ic, 20)}</span>
+      <span class="file-meta">
+        <span class="file-name" title="${esc(f.name)}">${esc(f.name)}</span>
+        <span class="file-size">${esc(ext.toUpperCase())} · ${fmtSize(f.size)}</span>
+      </span>
+      <a class="file-dl" href="${esc(dl)}" download="${esc(f.name)}" title="Скачать">${icon('download', 17)}</a>
+    </div>
+    ${preview}
+  </div>`;
 }
 
 async function doLogout() {

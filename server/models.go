@@ -68,6 +68,7 @@ type Member struct {
 }
 
 // Message — сообщение канала. Kind: "text" (обычное) или "system" (системное).
+// К сообщению может быть прикреплён файл (File).
 type Message struct {
 	ID        int64  `json:"id"`
 	ChannelID int64  `json:"channel_id"`
@@ -76,7 +77,24 @@ type Message struct {
 	AuthorID  int64  `json:"-"`
 	Kind      string `json:"kind"`
 	Content   string `json:"content"`
+	FileID    int64  `json:"-"`
+	File      *File  `json:"file,omitempty"`
 	CreatedAt int64  `json:"created_at"`
+}
+
+// File — прикреплённый к сообщению файл. Хранится на диске владельца сервера
+// под случайным именем (Stored); наружу отдаётся только по авторизованной ссылке.
+type File struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"` // исходное имя файла
+	Size       int64  `json:"size"` // байт
+	Mime       string `json:"mime"`
+	URL        string `json:"url"` // ссылка для скачивания/воспроизведения
+	GuildID    int64  `json:"-"`
+	ChannelID  int64  `json:"-"`
+	UploaderID int64  `json:"-"`
+	Stored     string `json:"-"` // имя файла на диске
+	CreatedAt  int64  `json:"-"`
 }
 
 // Invite — приглашение на сервер.
