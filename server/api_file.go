@@ -85,13 +85,17 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request, u *Use
 		fail(w, 400, "Поддерживаются файлы: TXT, PDF, EXE, ZIP, APK, MP3, MP4")
 		return
 	}
-	// Случайное имя на диске (исходное имя хранится в базе и показывается в чате).
+	// Случайное имя на диске с НЕЙТРАЛЬНЫМ расширением .bin. Исходное имя и тип
+	// хранятся в базе и подставляются только при скачивании (Content-Disposition).
+	// Так загруженный .exe/.apk никогда не ложится на диск как исполняемый файл:
+	// это и безопаснее (нельзя случайно запустить), и не выглядит для антивируса
+	// как «дроппер», сбрасывающий исполняемые файлы.
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
 		failErr(w, err)
 		return
 	}
-	stored := hex.EncodeToString(buf) + ext
+	stored := hex.EncodeToString(buf) + ".bin"
 	dst, err := os.OpenFile(filepath.Join(s.files, stored), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		failErr(w, err)
