@@ -219,8 +219,8 @@ async function startShare() {
   if (!shareSupported()) { toast('Этот браузер не поддерживает демонстрацию экрана', 'error'); return; }
   let stream;
   try {
-    // audio: true — захватываем и звук экрана/вкладки, если система его даёт.
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true });
+    // Захват 1080p60 + звук экрана/вкладки (если система его даёт).
+    stream = await navigator.mediaDevices.getDisplayMedia(screenCaptureConstraints());
   } catch (e) {
     if (e && e.name === 'NotAllowedError') return; // пользователь закрыл выбор окна
     toast('Не удалось начать показ: ' + e.message, 'error');
@@ -229,6 +229,7 @@ async function startShare() {
   if (!call || call.state !== 'active') { stream.getTracks().forEach((t) => t.stop()); return; }
   const track = stream.getVideoTracks()[0];
   if (!track) { stream.getTracks().forEach((t) => t.stop()); return; }
+  hintScreenTrack(stream);
   call.screen = stream;
   call.sharing = true;
   call.shareAudioMuted = false;
@@ -239,6 +240,9 @@ async function startShare() {
     // Отправляем все дорожки потока: видео и (если есть) звук экрана.
     call.screenSenders = stream.getTracks().map((t) => call.pc.addTrack(t, stream));
     await renegotiate();
+    // 1080p60: высокий битрейт, без даунскейла. После setLocalDescription
+    // список encodings гарантированно готов — параметры точно применятся.
+    await tuneScreenSenders(call.screenSenders);
   } catch (e) {
     toast('Ошибка демонстрации: ' + e.message, 'error');
     stopShare();

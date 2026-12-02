@@ -448,6 +448,41 @@ function meterStream(stream, uid) {
   return window.RautSound ? window.RautSound.meter(stream, (on) => setSpeaking(uid, on)) : () => {};
 }
 
+/* ---------- Демонстрация экрана: 1080p при 60 к/с ---------- */
+
+// Захват экрана: просим Full HD 60 к/с. «ideal» — браузер выдаёт ближайшее,
+// что реально даёт система (если монитор/окно меньше — не ломает захват).
+const SCREEN_MAX_BITRATE = 15 * 1000 * 1000; // 15 Мбит/с — потолок для 1080p60 в локальной сети
+function screenCaptureConstraints() {
+  return {
+    video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } },
+    audio: true,
+  };
+}
+// Помечаем видеодорожку: со звуком это обычно ролик/игра (важна плавность),
+// без звука — рабочий стол/текст (важна чёткость).
+function hintScreenTrack(stream) {
+  const vt = stream.getVideoTracks()[0];
+  if (vt) { try { vt.contentHint = stream.getAudioTracks().length ? 'motion' : 'detail'; } catch (e) {} }
+}
+// Настройка кодировщика: высокий битрейт, без уменьшения разрешения, до 60 к/с.
+// Без этого WebRTC занижает качество экранного потока (мылит и режет кадры).
+async function tuneScreenSender(sender) {
+  if (!sender || !sender.track || sender.track.kind !== 'video' || !sender.getParameters) return;
+  try {
+    const p = sender.getParameters();
+    if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+    p.encodings[0].maxBitrate = SCREEN_MAX_BITRATE;
+    p.encodings[0].maxFramerate = 60;
+    p.encodings[0].scaleResolutionDownBy = 1;      // не уменьшать ниже 1080p
+    p.degradationPreference = 'maintain-resolution'; // при нехватке ресурсов держать 1080p
+    await sender.setParameters(p);
+  } catch (e) { /* не все браузеры поддерживают setParameters — не критично */ }
+}
+function tuneScreenSenders(senders) {
+  return Promise.all((senders || []).map((s) => tuneScreenSender(s)));
+}
+
 /* ---------- Рендер: чат ---------- */
 
 function activeChannel() {

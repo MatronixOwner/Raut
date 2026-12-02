@@ -84,6 +84,7 @@ function makePeer(uid) {
   if (VR.local) VR.local.getTracks().forEach((t) => pc.addTrack(t, VR.local));
   if (VR.sharing && VR.screen) {
     peer.screenSenders = VR.screen.getTracks().map((t) => pc.addTrack(t, VR.screen));
+    tuneScreenSenders(peer.screenSenders); // 1080p60 и для вошедшего во время показа
   }
   pc.onicecandidate = (e) => {
     if (e.candidate && VR) {
@@ -125,7 +126,10 @@ function makePeer(uid) {
   };
   pc.onconnectionstatechange = () => {
     if (!VR) return;
-    if (pc.connectionState === 'failed') { closePeer(peer); VR.peers.delete(uid); }
+    if (pc.connectionState === 'connected') {
+      // Соединение установлено — перечитываем encodings и закрепляем 1080p60.
+      if (peer.screenSenders) tuneScreenSenders(peer.screenSenders);
+    } else if (pc.connectionState === 'failed') { closePeer(peer); VR.peers.delete(uid); }
   };
   return peer;
 }
@@ -197,12 +201,13 @@ async function toggleVoiceShare() {
   }
   let stream;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 30 }, audio: true });
+    stream = await navigator.mediaDevices.getDisplayMedia(screenCaptureConstraints());
   }
   catch (e) { if (e && e.name !== 'NotAllowedError') toast('Не удалось начать показ: ' + e.message, 'error'); return; }
   if (!VR) { stream.getTracks().forEach((t) => t.stop()); return; }
   const track = stream.getVideoTracks()[0];
   if (!track) { stream.getTracks().forEach((t) => t.stop()); return; }
+  hintScreenTrack(stream);
   VR.screen = stream; VR.sharing = true;
   VR.shareAudioMuted = false;
   VR.shareHasAudio = stream.getAudioTracks().length > 0;
@@ -212,7 +217,11 @@ async function toggleVoiceShare() {
   vrSend({ action: 'share', channel_id: VR.channelId, on: true, audio: VR.shareHasAudio, streamId: stream.id });
   // Добавляем все дорожки демонстрации (видео + звук) всем собеседникам.
   VR.peers.forEach((peer, uid) => {
-    try { peer.screenSenders = stream.getTracks().map((t) => peer.pc.addTrack(t, stream)); offerTo(uid); } catch (e) {}
+    try {
+      peer.screenSenders = stream.getTracks().map((t) => peer.pc.addTrack(t, stream));
+      tuneScreenSenders(peer.screenSenders); // 1080p60 каждому участнику
+      offerTo(uid);
+    } catch (e) {}
   });
   if (VR.shareHasAudio) toast('Звук экрана передаётся. Выключить его можно кнопкой динамика на панели комнаты.');
   else toast('Экран передаётся без звука. Чтобы передать звук, при выборе экрана отметьте «Поделиться звуком» / «Share audio».');
