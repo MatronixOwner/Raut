@@ -1,5 +1,7 @@
-/* Raut — звуки уведомлений. Синтезируются через Web Audio API прямо в браузере:
-   никаких внешних файлов (офлайн-первым). Громкость и вкл/выкл хранятся локально.
+/* Raut — звуки уведомлений. Реальные записанные звуки (Kenney «Interface Sounds»,
+   CC0 — см. sounds/CREDITS.txt), а не синтез. Файлы встроены в приложение и
+   раздаются локально (офлайн-первым). Декодируются в буферы Web Audio и играют
+   через общий регулятор громкости. Громкость и вкл/выкл хранятся локально.
    В средах без AudioContext (тесты) все функции безопасно ничего не делают. */
 'use strict';
 
@@ -9,6 +11,22 @@
   let enabled = localStorage.getItem('raut_sound') !== '0';
   let volume = parseFloat(localStorage.getItem('raut_sound_vol') || '0.6');
   if (!(volume >= 0 && volume <= 1)) volume = 0.6;
+
+  // Встроенные звуковые файлы (CC0 Kenney). Раздаются тем же сервером.
+  const FILES = {
+    message: '/sounds/message.wav',
+    connect: '/sounds/connect.wav',
+    disconnect: '/sounds/disconnect.wav',
+    join: '/sounds/join.wav',
+    leave: '/sounds/leave.wav',
+    mute: '/sounds/mute.wav',
+    unmute: '/sounds/unmute.wav',
+    share: '/sounds/share.wav',
+    error: '/sounds/error.wav',
+    ring: '/sounds/ring.wav',
+  };
+  const buffers = {};  // имя -> AudioBuffer (декодированный)
+  const loading = {};  // имя -> Promise загрузки (чтобы не качать дважды)
 
   function ensure() {
     if (!AC) return null;
@@ -24,64 +42,53 @@
     return ctx;
   }
 
-  // Один короткий тон с плавной огибающей (без щелчков).
-  function blip(freq, t0, dur, peak, type) {
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.type = type || 'sine';
-    o.frequency.setValueAtTime(freq, t0);
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(peak, t0 + 0.012);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g); g.connect(master);
-    o.start(t0); o.stop(t0 + dur + 0.03);
-  }
-
-  // Последовательность нот: [[частота, длительность, пауза_после], …].
-  function seq(notes, peak, type) {
+  // Загрузка и декодирование файла в буфер (кэшируется). Без AudioContext — null.
+  function loadBuffer(name) {
+    if (buffers[name]) return Promise.resolve(buffers[name]);
+    if (loading[name]) return loading[name];
     const c = ensure();
-    if (!c || !enabled) return;
-    let t = c.currentTime + 0.01;
-    for (const [f, d, gap] of notes) { blip(f, t, d, peak, type); t += d + (gap || 0); }
+    if (!c || !FILES[name]) return Promise.resolve(null);
+    loading[name] = fetch(FILES[name])
+      .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.arrayBuffer(); })
+      .then((ab) => c.decodeAudioData(ab))
+      .then((buf) => { buffers[name] = buf; return buf; })
+      .catch(() => { delete loading[name]; return null; });
+    return loading[name];
   }
 
-  const SOUNDS = {
-    message:    () => seq([[523.25, 0.09, 0.02], [783.99, 0.11, 0]], 0.22),
-    connect:    () => seq([[523.25, 0.09, 0.01], [659.25, 0.09, 0.01], [783.99, 0.13, 0]], 0.28),
-    disconnect: () => seq([[783.99, 0.09, 0.01], [659.25, 0.09, 0.01], [523.25, 0.14, 0]], 0.26),
-    join:       () => seq([[659.25, 0.08, 0.01], [880, 0.11, 0]], 0.24),
-    leave:      () => seq([[880, 0.08, 0.01], [659.25, 0.12, 0]], 0.22),
-    mute:       () => seq([[440, 0.07, 0.01], [330, 0.1, 0]], 0.22, 'triangle'),
-    unmute:     () => seq([[330, 0.07, 0.01], [440, 0.1, 0]], 0.22, 'triangle'),
-    share:      () => seq([[783.99, 0.09, 0.01], [1046.5, 0.14, 0]], 0.24),
-    error:      () => seq([[330, 0.12, 0.02], [262, 0.16, 0]], 0.24, 'square'),
-  };
-
-  function ringOnce() {
+  function playBuffer(buf) {
     const c = ensure();
-    if (!c || !enabled) return;
-    const t = c.currentTime + 0.01;
-    // Телефонный гудок: две частоты одновременно, 0.8 с.
-    blip(440, t, 0.8, 0.18, 'sine');
-    blip(480, t, 0.8, 0.18, 'sine');
+    if (!c || !buf) return;
+    try {
+      const src = c.createBufferSource();
+      src.buffer = buf;
+      src.connect(master);
+      src.start(0);
+    } catch (e) {}
   }
 
+  function play(name) {
+    if (!enabled || !FILES[name]) return;
+    loadBuffer(name).then((buf) => { if (buf && enabled) playBuffer(buf); });
+  }
+
+  // Входящий звонок: приятный сигнал повторяется, пока не ответят/отклонят.
   function startRing() {
     if (!AC || ringTimer) return;
-    ringOnce();
-    ringTimer = setInterval(ringOnce, 3000);
+    const ring = () => { if (enabled) play('ring'); };
+    ring();
+    ringTimer = setInterval(ring, 2500);
   }
   function stopRing() {
     if (ringTimer) { clearInterval(ringTimer); ringTimer = null; }
   }
 
-  function play(name) {
-    if (!enabled) return;
-    const fn = SOUNDS[name];
-    if (fn) { try { fn(); } catch (e) {} }
+  // Разблокировка звука при первом действии пользователя (политика автоплея)
+  // и предзагрузка всех буферов, чтобы первый сигнал звучал без задержки.
+  function unlock() {
+    if (!ensure()) return;
+    Object.keys(FILES).forEach((n) => { loadBuffer(n); });
   }
-
-  function unlock() { ensure(); }
 
   function setEnabled(v) {
     enabled = !!v;
@@ -95,7 +102,6 @@
     if (master) master.gain.value = volume;
   }
 
-  // Разблокировка звука при первом действии пользователя (политика автоплея).
   const unlockOnce = () => { unlock(); window.removeEventListener('pointerdown', unlockOnce); window.removeEventListener('keydown', unlockOnce); };
   window.addEventListener('pointerdown', unlockOnce);
   window.addEventListener('keydown', unlockOnce);

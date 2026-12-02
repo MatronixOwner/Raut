@@ -1,0 +1,26 @@
+Звуки уведомлений Raut
+======================
+
+Источник: Kenney — «Interface Sounds» (версия 1.0)
+Автор:    Kenney (www.kenney.nl)
+Лицензия: Creative Commons Zero (CC0 1.0) — общественное достояние.
+          http://creativecommons.org/publicdomain/zero/1.0/
+          Свободное использование в личных, учебных и коммерческих проектах,
+          без обязательной атрибуции. Указываем авторство из уважения к автору.
+Зеркало:  https://github.com/Calinou/kenney-interface-sounds
+
+Соответствие файлов событий оригиналам (папка addons/kenney_interface_sounds):
+
+  message.wav     <- glass_001.wav         (мягкий «стеклянный» сигнал сообщения)
+  connect.wav     <- confirmation_001.wav  (приятный аккорд соединения)
+  disconnect.wav  <- back_001.wav          (короткий нисходящий сигнал)
+  join.wav        <- open_001.wav          (вход в комнату)
+  leave.wav       <- close_001.wav         (выход из комнаты)
+  mute.wav        <- click_001.wav         (выключение микрофона)
+  unmute.wav      <- select_001.wav        (включение микрофона)
+  share.wav       <- pluck_001.wav         (начало демонстрации экрана)
+  error.wav       <- error_002.wav         (ненавязчивая ошибка)
+  ring.wav        <- question_001.wav      (входящий звонок, повторяется)
+
+Файлы не изменялись (оригинальный PCM WAV 44,1 кГц). Воспроизведение — через
+Web Audio API (декодирование в буфер), громкость и вкл/выкл хранятся локально.
